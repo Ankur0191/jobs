@@ -299,7 +299,7 @@ def _notify_progress(
 
 def _click_show_more(page: Any, button: Any) -> None:
     """Click the supplied SGS Show more button, retrying via DOM click if needed."""
-    button.scroll_into_view_if_needed(timeout=10000)
+    # Locator.click performs Playwright's required auto-scroll itself.
     try:
         button.click(timeout=6000)
     except PlaywrightTimeoutError:
@@ -313,6 +313,7 @@ def expand_department_until_exhausted(
     on_progress: Callable[[str, int, dict, Any, int], Any] | None = None,
 ) -> dict:
     """Expand one department, scrape at every checkpoint, then stop at exhaustion."""
+    started_at = time.monotonic()
     article, toggle, content = find_department_article(page, department)
 
     opened_by_us = False
@@ -390,6 +391,7 @@ def expand_department_until_exhausted(
 
     return {
         "department": department,
+        "elapsed_seconds": round(time.monotonic() - started_at, 2),
         "accordion_clicked": opened_by_us,
         "accordion_verified_open": True,
         "show_more_clicks": clicked,
