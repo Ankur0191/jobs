@@ -153,6 +153,7 @@ class SiteStorage:
             if row.get("job_url")
         }
         self._seen_details = set(self._details_by_url)
+        self._observed_this_run: set[str] = set()
 
     @property
     def playbook_path(self) -> Path:
@@ -182,14 +183,15 @@ class SiteStorage:
         return state_path
 
     def save_jobs(self, jobs: list[dict], source_url: str) -> int:
-        """Insert new jobs and enrich existing rows when better card data appears."""
+        """Append new jobs; rewrite the file only when an old row is enriched."""
         added = 0
-        changed = False
+        new_rows: list[dict] = []
+        existing_rows_changed = False
         company = self.company_name()
         enrich_fields = (
             "job_id", "title", "category", "department", "business_unit",
             "location", "country", "employment_type", "posted_date",
-            "closing_date", "job_url", "raw_card_text",
+            "closing_date", "raw_card_text",
         )
         for job in jobs:
             normalized = normalize_job(job, company, source_url)
@@ -201,8 +203,8 @@ class SiteStorage:
             if existing is None:
                 self._jobs_by_url[job_url] = normalized
                 self._seen_jobs.add(job_url)
+                new_rows.append(normalized)
                 added += 1
-                changed = True
                 continue
 
             merged = dict(existing)
@@ -215,9 +217,18 @@ class SiteStorage:
             if row_changed:
                 merged["last_seen_at"] = utc_now()
                 self._jobs_by_url[job_url] = merged
-                changed = True
+                existing_rows_changed = True
 
-        if changed:
+        # Append normal new batches rather than rewriting the entire accumulated
+        # jobs file after every Show more click.
+        if new_rows:
+            self.jobs_path.parent.mkdir(parents=True, exist_ok=True)
+            with self.jobs_path.open("a", encoding="utf-8") as handle:
+                for row in new_rows:
+                    handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\\n")
+
+        # Rare case: an already-known row gains newly discovered attributes.
+        if existing_rows_changed:
             rewrite_jsonl(self.jobs_path, list(self._jobs_by_url.values()))
         return added
 
@@ -227,8 +238,9 @@ class SiteStorage:
         company = self.company_name()
         for job in jobs:
             job_url = (job.get("url") or "").strip()
-            if not job_url:
+            if not job_url or job_url in self._observed_this_run:
                 continue
+            self._observed_this_run.add(job_url)
             append_jsonl(self.observations_path, {
                 "company": company,
                 "job_id": job.get("job_id"),
@@ -243,6 +255,27 @@ class SiteStorage:
                 "raw_card_text": (job.get("card_text") or "")[:3500],
             })
             added += 1
+        return added
+
+    def save_incremental_job_batch(
+        self,
+        jobs: list[dict],
+        source_url: str,
+        phase: str,
+    ) -> int:
+        """Persist only newly revealed cards and one observation per job per run."""
+        observed_at = utc_now()
+        added = self.save_jobs(jobs, source_url)
+        observed = self.save_job_observations(jobs, source_url, observed_at)
+        append_jsonl(self.snapshots_path, {
+            "captured_at": observed_at,
+            "url": source_url,
+            "title": f"SGS incremental batch: {phase}",
+            "job_count": len(jobs),
+            "new_jobs_saved": added,
+            "observations_saved": observed,
+            "phase": phase,
+        })
         return added
 
     def save_job_detail(self, detail: dict, company: str, listing_job: dict | None = None) -> bool:
