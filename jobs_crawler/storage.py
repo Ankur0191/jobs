@@ -263,15 +263,19 @@ class SiteStorage:
         if existing is None:
             self._details_by_url[job_url] = payload
             self._seen_details.add(job_url)
-        else:
-            merged = dict(existing)
-            for field, value in payload.items():
-                if value not in (None, "", [], {}):
-                    merged[field] = value
-            self._details_by_url[job_url] = merged
+            append_jsonl(self.details_path, payload)
+            return True
 
-        rewrite_jsonl(self.details_path, list(self._details_by_url.values()))
-        return True
+        merged = dict(existing)
+        changed = False
+        for field, value in payload.items():
+            if value not in (None, "", [], {}) and merged.get(field) != value:
+                merged[field] = value
+                changed = True
+        if changed:
+            self._details_by_url[job_url] = merged
+            rewrite_jsonl(self.details_path, list(self._details_by_url.values()))
+        return changed
 
     def company_name(self) -> str:
         from .registry import get_site
