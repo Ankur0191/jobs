@@ -11,7 +11,11 @@ A local Playwright-based recorder and replay crawler for competitor career porta
 
 The recorder captures interaction evidence. It does not magically infer every loop from one click; for Bureau Veritas, demonstrate selecting all the required departments and applying the filter during the learning session. The exact interaction sequence is saved for replay. We can generalize repeated category selection into a site-specific loop after inspecting the first recording.
 
-**SGS special handling:** the replay engine recognizes the six department accordion buttons from your recording. It skips the finite number of `Show more` clicks performed during learning and clicks the current department’s `Show more` control repeatedly until it disappears or two consecutive clicks reveal no additional DOM content. Each department expansion is saved in the run report. A safety cap of 300 clicks per department prevents a stuck infinite loop; a cap or no-growth stop is reported as potentially incomplete.
+**SGS special handling:** the replay engine does not replay the clicks or pixel scroll positions from your demonstration. It ignores the recorded incidental clicks, enumerates the six configured department accordions, and clicks each department’s `Show more` control repeatedly until it disappears or two consecutive clicks reveal no additional DOM content. Each department expansion is saved in the run report. A safety cap of 300 clicks per department prevents a stuck infinite loop; a cap or no-growth stop is reported as potentially incomplete.
+
+**SGS job-card fields:** the extractor reads the SmartRecruiters card `h4` as the job title, the card’s first `p` as its portal category/industry, the `dl` element whose class contains `location` as location, and the non-location metadata `dl` as employment type. For example, the sample card becomes title `MFL Lead Technician- Tank Inspection`, category `Industries & Environment (I&E)`, location `Doha, Qatar`, and employment type `Full-time`. The same listing fields are copied into the saved job-detail record.
+
+**Scroll recording:** new learning sessions record signed `delta_y` / `delta_x` displacement from the last captured position, including direction (up/down/left/right), rather than relying only on an absolute `scrollTop`. Replay applies those deltas for sites that use recorded scrolling. SGS uses locator-based scrolling instead, so the old demonstration scrolls are ignored.
 
 ## Requirements
 
