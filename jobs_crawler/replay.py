@@ -319,16 +319,13 @@ def replay_site(
             page.goto(start_url, wait_until="domcontentloaded", timeout=90000)
             page.wait_for_timeout(1300)
             if site == "sgs":
-                # The global DOM extractor can see card nodes in collapsed
-                # panels. SGS snapshots are therefore saved only per active
-                # department below, using article-scoped card extraction.
-                initial_snapshot = extract_page(page)
-                initial_snapshot["site"] = site
-                initial_snapshot["company"] = company
-                initial_snapshot["recording_mode"] = "replay_initial"
-                initial_snapshot["captured_at"] = utc_now()
-                initial_snapshot["jobs"] = []
-                storage.save_snapshot(initial_snapshot)
+                # Do not run the broad page extractor at startup: SGS jobs are
+                # extracted from each department article in incremental batches.
+                storage.save_incremental_job_batch(
+                    [],
+                    page.url,
+                    phase="sgs_run_started",
+                )
             else:
                 initial_snapshot = _capture(page, storage, site, company, "replay")
                 _track_categories(initial_snapshot, detected_categories)
