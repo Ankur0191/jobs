@@ -12,6 +12,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .extractor import extract_job_detail, extract_page
+from .adapters.sgs import department_name_from_recorded_action, expand_department_until_exhausted
 from .registry import get_site
 from .storage import SiteStorage, read_json, utc_now, write_json
 
@@ -22,6 +23,9 @@ def _is_job_detail_url(url: str) -> bool:
     if re.search(r"/job/", path):
         return True
     if re.search(r"/jobs/[a-z0-9_-]{5,}(?:/|$)", path):
+        return True
+    host = (urlparse(url).hostname or "").lower()
+    if host.endswith("jobs.smartrecruiters.com") and len([part for part in path.split("/") if part]) >= 2:
         return True
     return any(token in query for token in ("jobid=", "job_id=", "requisitionid=", "positionid="))
 
@@ -34,7 +38,7 @@ def _same_company_domain(url: str, start_url: str, site: str) -> bool:
     if host == start_host:
         return True
     suffixes = {
-        "sgs": ("sgs.com",),
+        "sgs": ("sgs.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com"),
         "bureau_veritas": ("bureauveritas.com",),
     }
     allowed = suffixes.get(site, ())
@@ -263,6 +267,7 @@ def replay_site(
         "detail_saved": 0,
         "detail_failures": [],
         "warnings": [],
+        "sgs_department_expansions": [],
         "categories_detected": [],
         "expected_categories": [item["name"] for item in config.get("reference_categories", [])],
         "missing_expected_categories": [],
@@ -296,7 +301,48 @@ def replay_site(
             _track_categories(initial_snapshot, detected_categories)
 
             for index, action in enumerate(actions, start=1):
-                ok, message = _replay_action(page, action, start_url, site)
+                target = action.get("target") or {}
+                recorded_name = (target.get("name") or target.get("text") or "").strip()
+                department = department_name_from_recorded_action(action) if site == "sgs" else None
+
+                if site == "sgs" and action.get("kind") == "scroll":
+                    # Recorded pixel offsets depend on the user's viewport.
+                    # Locator clicks below scroll each required control into view.
+                    ok, message = True, "recorded scroll skipped; adapter scrolls controls into view"
+                elif site == "sgs" and action.get("kind") == "click" and recorded_name.casefold() == "show more":
+                    # Do not replay the limited number of clicks in the human
+                    # demonstration. The adapter expands to the end.
+                    ok, message = True, "recorded Show more skipped; handled until exhausted per department"
+                elif site == "sgs" and action.get("kind") == "click" and recorded_name.casefold() == "close":
+                    ok, message = True, "recorded close skipped; preserve expanded department results"
+                elif department:
+                    try:
+                        expansion = expand_department_until_exhausted(page, department)
+                        report["sgs_department_expansions"].append(expansion)
+                        ok = expansion["exhausted"]
+                        message = (
+                            f"expanded {department}: {expansion['show_more_clicks']} Show more clicks; "
+                            f"{expansion['stop_reason']}"
+                        )
+                        category_snapshot = _capture(page, storage, site, company, "sgs_department_exhausted")
+                        _track_categories(category_snapshot, detected_categories)
+                        for job in category_snapshot.get("jobs") or []:
+                            if job.get("url"):
+                                all_jobs[job["url"]] = job
+                        if not expansion["exhausted"]:
+                            report["warnings"].append(
+                                f"{department} may be incomplete: {expansion['stop_reason']}; "
+                                f"remaining visible Show more controls={expansion['remaining_visible_show_more']}"
+                            )
+                        print(
+                            f"[SGS] {department}: {expansion['show_more_clicks']} Show more clicks "
+                            f"({expansion['stop_reason']})"
+                        )
+                    except Exception as exc:
+                        ok, message = False, str(exc)[:300]
+                else:
+                    ok, message = _replay_action(page, action, start_url, site)
+
                 if ok:
                     report["actions_succeeded"] += 1
                 else:
@@ -306,12 +352,21 @@ def replay_site(
                         "target": action.get("target"),
                         "reason": message,
                     })
-                try:
-                    page.wait_for_timeout(450)
-                    action_snapshot = _capture(page, storage, site, company, "replay")
-                    _track_categories(action_snapshot, detected_categories)
-                except Exception as exc:
-                    report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
+                is_sgs_handled_action = (
+                    site == "sgs"
+                    and (
+                        action.get("kind") == "scroll"
+                        or recorded_name.casefold() in ("show more", "close")
+                        or department is not None
+                    )
+                )
+                if not is_sgs_handled_action:
+                    try:
+                        page.wait_for_timeout(450)
+                        action_snapshot = _capture(page, storage, site, company, "replay")
+                        _track_categories(action_snapshot, detected_categories)
+                    except Exception as exc:
+                        report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
                 if index % 25 == 0:
                     print(f"[replay] {index}/{len(actions)} actions processed")
 
