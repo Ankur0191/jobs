@@ -475,6 +475,11 @@ def replay_site(
     print(f"Listing pages: {len(report['listing_pages'])}")
     print(f"Unique job links discovered: {report['jobs_discovered']}")
     print(f"Job detail pages saved: {report['detail_saved']}/{report['detail_attempted']}")
+    for item in report["sgs_department_expansions"]:
+        print(
+            f"  SGS {item['department']}: {item['show_more_clicks']} Show more clicks; "
+            f"{item['stop_reason']}; remaining visible={item['remaining_visible_show_more']}"
+        )
     print(f"Report: {report_path}")
     print(f"Jobs: {storage.jobs_path}")
     print(f"Job details: {storage.details_path}")
