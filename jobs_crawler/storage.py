@@ -234,6 +234,7 @@ class SiteStorage:
                 "job_id": job.get("job_id"),
                 "title": job.get("title"),
                 "category": job.get("category"),
+                "department": job.get("department") or job.get("source_department"),
                 "location": job.get("location"),
                 "employment_type": job.get("employment_type"),
                 "job_url": job_url,
