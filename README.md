@@ -15,6 +15,8 @@ The recorder captures interaction evidence. It does not magically infer every lo
 
 **SGS job-card fields:** the extractor reads the SmartRecruiters card `h4` as the job title, the card’s first `p` as its portal category/industry, the `dl` element whose class contains `location` as location, and the non-location metadata `dl` as employment type. For example, the sample card becomes title `MFL Lead Technician- Tank Inspection`, category `Industries & Environment (I&E)`, location `Doha, Qatar`, and employment type `Full-time`. The same listing fields are copied into the saved job-detail record.
 
+**SGS accordion handling:** the adapter locates each department using `button[class*="accordion-item__button"]` and the exact text of its child `h3[class*="accordion-item__headline"]`. It verifies the accordion is expanded (ARIA state, active chevron, or visible results), captures currently loaded jobs, then repeatedly clicks the `Show more` button *inside that same article*. It captures and saves jobs after each successful incremental load, and only moves to the next department when no enabled `Show more` button remains. The run report records whether the accordion opened, the number of clicks, initial/final card counts, and why expansion stopped.
+
 **Scroll recording:** new learning sessions record signed `delta_y` / `delta_x` displacement from the last captured position, including direction (up/down/left/right), rather than relying only on an absolute `scrollTop`. Replay applies those deltas for sites that use recorded scrolling. SGS uses locator-based scrolling instead, so the old demonstration scrolls are ignored.
 
 ## Requirements
