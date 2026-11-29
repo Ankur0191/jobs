@@ -189,7 +189,7 @@ class SiteStorage:
         enrich_fields = (
             "job_id", "title", "category", "department", "business_unit",
             "location", "country", "employment_type", "posted_date",
-            "closing_date", "job_url", "source_url", "raw_card_text",
+            "closing_date", "job_url", "raw_card_text",
         )
         for job in jobs:
             normalized = normalize_job(job, company, source_url)
@@ -206,12 +206,14 @@ class SiteStorage:
                 continue
 
             merged = dict(existing)
+            row_changed = False
             for field in enrich_fields:
                 new_value = normalized.get(field)
                 if new_value not in (None, "") and merged.get(field) != new_value:
                     merged[field] = new_value
-            merged["last_seen_at"] = utc_now()
-            if merged != existing:
+                    row_changed = True
+            if row_changed:
+                merged["last_seen_at"] = utc_now()
                 self._jobs_by_url[job_url] = merged
                 changed = True
 
