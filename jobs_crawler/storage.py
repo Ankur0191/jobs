@@ -80,28 +80,29 @@ def normalize_job(job: dict, company: str, source_url: str) -> dict:
     url = (job.get("url") or "").strip()
     card_text = (job.get("card_text") or "").strip()
 
-    location = None
+    location = (job.get("location") or "").strip() or None
     location_match = re.search(
         r"(?:location|job location)\s*[:|-]\s*([^\n|]{2,100})",
         card_text,
         re.IGNORECASE,
     )
-    if location_match:
+    if location_match and not location:
         location = location_match.group(1).strip()
 
-    employment_type = None
+    employment_type = (job.get("employment_type") or "").strip() or None
     employment_match = re.search(
         r"\b(full[\s-]?time|part[\s-]?time|contract|temporary|intern(?:ship)?|casual|permanent)\b",
         card_text,
         re.IGNORECASE,
     )
-    if employment_match:
+    if employment_match and not employment_type:
         employment_type = employment_match.group(1)
 
     return {
         "company": company,
         "job_id": job.get("job_id") or job_id_from_url(url),
         "title": title or None,
+        "category": (job.get("category") or "").strip() or None,
         "department": None,
         "business_unit": None,
         "location": location,
