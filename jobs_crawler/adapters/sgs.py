@@ -49,6 +49,15 @@ def _clean(value: str) -> str:
 
 def find_department_article(page: Any, department: str):
     """Return exact department article, toggle button, and content panel."""
+    # Wait for Next.js hydration to render the accordion component before
+    # searching. A fast DOMContentLoaded alone is not enough on this page.
+    page.wait_for_selector(ARTICLE_SELECTOR, state="attached", timeout=30000)
+    page.wait_for_function(
+        """() => document.querySelectorAll(
+          'article[class*="AccordionItemComponent_accordion-item"]'
+        ).length >= 6""",
+        timeout=30000,
+    )
     articles = page.locator(ARTICLE_SELECTOR)
     matches = []
 
