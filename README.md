@@ -19,6 +19,8 @@ The recorder captures interaction evidence. It does not magically infer every lo
 
 **Scroll recording:** new learning sessions record signed `delta_y` / `delta_x` displacement from the last captured position, including direction (up/down/left/right), rather than relying only on an absolute `scrollTop`. Replay applies those deltas for sites that use recorded scrolling. SGS uses locator-based scrolling instead, so the old demonstration scrolls are ignored.
 
+**SGS performance:** each Show more checkpoint extracts only the newly appended cards with one browser-side DOM evaluation. A MutationObserver waits for card growth instead of repeatedly polling the entire accordion from Python. Incremental job batches are appended to `jobs.jsonl`; historical sightings are written once per job per run; the SGS flow does not save a full-page snapshot after every batch. The report includes elapsed time per department.
+
 ## Requirements
 
 - Python 3.10+
