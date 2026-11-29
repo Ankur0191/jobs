@@ -292,6 +292,8 @@ class InteractiveRecorder:
         print()
 
         self.storage.recording_dir.mkdir(parents=True, exist_ok=True)
+        for log_name in ("events.jsonl", "network.jsonl"):
+            (self.storage.recording_dir / log_name).write_text("", encoding="utf-8")
         user_data_dir = Path.cwd() / "browser-data" / self.site
         user_data_dir.mkdir(parents=True, exist_ok=True)
 
@@ -314,7 +316,6 @@ class InteractiveRecorder:
                 args=["--start-maximized"],
             )
             self._context = context
-            context.expose_binding(".__unused_binding", lambda source, payload: None) if False else None
             context.expose_binding("__rivalmap_record_event", self._record_event)
             context.add_init_script(RECORDER_INIT)
             context.tracing.start(screenshots=True, snapshots=True, sources=True)
