@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local browser profiles contain cookies and session data
+browser-data/
+playwright/.cache/
+
+# Local recordings and collected competitor data
+recordings/
+output/
+artifacts/
+*.zip
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
