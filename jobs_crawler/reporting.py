@@ -22,7 +22,8 @@ def _title_key(value: Any) -> str:
 
 def _country(location: Any) -> str:
     value = _text(location)
-    return _text(value.rsplit(",", 1)[-1]) if "," in value else "Unknown"
+    country = _text(value.rsplit(",", 1)[-1]) if "," in value else ""
+    return country or "Unknown"
 
 
 def _job_key(row: dict, index: int = 0) -> str:
