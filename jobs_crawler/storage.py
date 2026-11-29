@@ -113,7 +113,7 @@ def normalize_job(job: dict, company: str, source_url: str) -> dict:
         "job_id": job.get("job_id") or job_id_from_url(url),
         "title": title or None,
         "category": (job.get("category") or "").strip() or None,
-        "department": None,
+        "department": (job.get("department") or job.get("source_department") or "").strip() or None,
         "business_unit": None,
         "location": location,
         "country": None,
