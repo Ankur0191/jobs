@@ -225,7 +225,7 @@ class SiteStorage:
             self.jobs_path.parent.mkdir(parents=True, exist_ok=True)
             with self.jobs_path.open("a", encoding="utf-8") as handle:
                 for row in new_rows:
-                    handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\\n")
+                    handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
 
         # Rare case: an already-known row gains newly discovered attributes.
         if existing_rows_changed:
