@@ -214,6 +214,21 @@ def _collect_detail(page: Any, url: str, storage: SiteStorage, company: str) -> 
     return detail
 
 
+def _track_categories(snapshot: dict, bucket: dict[str, dict]) -> None:
+    for item in snapshot.get("categories") or []:
+        name = (item.get("name") or item.get("label") or "").strip()
+        if name:
+            bucket[name.casefold()] = {
+                "name": name,
+                "count": item.get("count"),
+                "href": item.get("href") or "",
+            }
+
+
+def _category_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+
 def replay_site(
     site: str,
     start_url: str,
@@ -248,7 +263,13 @@ def replay_site(
         "detail_saved": 0,
         "detail_failures": [],
         "warnings": [],
+        "categories_detected": [],
+        "expected_categories": [item["name"] for item in config.get("reference_categories", [])],
+        "missing_expected_categories": [],
+        "reference_category_count_total": config.get("reference_count_total"),
+        "detected_category_count_total": None,
     }
+    detected_categories: dict[str, dict] = {}
 
     user_data_dir = Path.cwd() / "browser-data" / site
     user_data_dir.mkdir(parents=True, exist_ok=True)
@@ -271,7 +292,8 @@ def replay_site(
         try:
             page.goto(start_url, wait_until="domcontentloaded", timeout=90000)
             page.wait_for_timeout(1300)
-            _capture(page, storage, site, company, "replay")
+            initial_snapshot = _capture(page, storage, site, company, "replay")
+            _track_categories(initial_snapshot, detected_categories)
 
             for index, action in enumerate(actions, start=1):
                 ok, message = _replay_action(page, action, start_url, site)
@@ -286,7 +308,8 @@ def replay_site(
                     })
                 try:
                     page.wait_for_timeout(450)
-                    _capture(page, storage, site, company, "replay")
+                    action_snapshot = _capture(page, storage, site, company, "replay")
+                    _track_categories(action_snapshot, detected_categories)
                 except Exception as exc:
                     report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
                 if index % 25 == 0:
@@ -315,6 +338,7 @@ def replay_site(
                     break
                 visited_pages.add(current_url)
                 snapshot = _capture(page, storage, site, company, "listing_crawl")
+                _track_categories(snapshot, detected_categories)
                 report["listing_pages"].append({
                     "url": current_url,
                     "jobs_on_page": len(snapshot.get("jobs") or []),
@@ -375,6 +399,15 @@ def replay_site(
         finally:
             context.close()
 
+    report["categories_detected"] = sorted(detected_categories.values(), key=lambda item: item["name"].casefold())
+    report["detected_category_count_total"] = sum(
+        int(item.get("count") or 0) for item in detected_categories.values()
+    )
+    expected_keys = {_category_key(name) for name in report["expected_categories"]}
+    detected_keys = {_category_key(item["name"]) for item in detected_categories.values()}
+    report["missing_expected_categories"] = [
+        name for name in report["expected_categories"] if _category_key(name) not in detected_keys
+    ]
     report["completed_at"] = utc_now()
     report["action_failure_count"] = len(report["action_failures"])
     report["detail_failure_count"] = len(report["detail_failures"])
