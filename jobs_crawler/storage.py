@@ -202,14 +202,18 @@ class SiteStorage:
             added += 1
         return added
 
-    def save_job_detail(self, detail: dict, company: str) -> bool:
+    def save_job_detail(self, detail: dict, company: str, listing_job: dict | None = None) -> bool:
+        listing_job = listing_job or {}
         job_url = detail.get("url")
         if not job_url or job_url in self._seen_details:
             return False
         payload = {
             "company": company,
             "job_url": job_url,
-            "title": detail.get("title") or detail.get("page_title"),
+            "title": detail.get("title") or detail.get("page_title") or listing_job.get("title"),
+            "category": listing_job.get("category"),
+            "location": listing_job.get("location"),
+            "employment_type": listing_job.get("employment_type"),
             "description_raw": detail.get("description_text") or detail.get("body_text") or "",
             "headings": detail.get("headings") or [],
             "metadata": detail.get("metadata") or {},
