@@ -1,0 +1,203 @@
+"""Local storage helpers for playbooks, snapshots, jobs, and reports."""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def safe_key(value: str) -> str:
+    key = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip().lower()).strip("_")
+    if not key:
+        raise ValueError("A non-empty site key is required.")
+    return key
+
+
+def read_json(path: Path, default: Any = None) -> Any:
+    if not path.exists():
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+
+
+def write_json(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+
+
+def append_jsonl(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False, default=str) + "\n")
+
+
+def load_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    rows = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if isinstance(item, dict):
+                    rows.append(item)
+            except json.JSONDecodeError:
+                continue
+    return rows
+
+
+def job_id_from_url(url: str) -> str | None:
+    parsed = urlparse(url or "")
+    query = parsed.query
+    match = re.search(
+        r"(?:job|req|requisition|position)[/_-]?([A-Za-z0-9-]{4,})",
+        parsed.path + "?" + query,
+        re.IGNORECASE,
+    )
+    return match.group(1) if match else None
+
+
+def normalize_job(job: dict, company: str, source_url: str) -> dict:
+    title = (job.get("title") or "").strip()
+    url = (job.get("url") or "").strip()
+    card_text = (job.get("card_text") or "").strip()
+
+    location = None
+    location_match = re.search(
+        r"(?:location|job location)\s*[:|-]\s*([^\n|]{2,100})",
+        card_text,
+        re.IGNORECASE,
+    )
+    if location_match:
+        location = location_match.group(1).strip()
+
+    employment_type = None
+    employment_match = re.search(
+        r"\b(full[\s-]?time|part[\s-]?time|contract|temporary|intern(?:ship)?|casual|permanent)\b",
+        card_text,
+        re.IGNORECASE,
+    )
+    if employment_match:
+        employment_type = employment_match.group(1)
+
+    return {
+        "company": company,
+        "job_id": job.get("job_id") or job_id_from_url(url),
+        "title": title or None,
+        "department": None,
+        "business_unit": None,
+        "location": location,
+        "country": None,
+        "employment_type": employment_type,
+        "posted_date": None,
+        "closing_date": None,
+        "job_url": url or None,
+        "source_url": source_url,
+        "description_raw": None,
+        "attributes": {},
+        "raw_card_text": card_text[:3500],
+        "first_seen_at": utc_now(),
+        "last_seen_at": utc_now(),
+    }
+
+
+class SiteStorage:
+    def __init__(self, site: str, root: Path | None = None):
+        self.site = safe_key(site)
+        self.root = (root or Path.cwd()).resolve()
+        self.recording_dir = self.root / "recordings" / self.site
+        self.states_dir = self.recording_dir / "states"
+        self.output_dir = self.root / "output" / self.site
+        self.jobs_path = self.output_dir / "jobs.jsonl"
+        self.details_path = self.output_dir / "job_details.jsonl"
+        self.snapshots_path = self.output_dir / "snapshots.jsonl"
+        self._seen_jobs = {
+            row.get("job_url")
+            for row in load_jsonl(self.jobs_path)
+            if row.get("job_url")
+        }
+        self._seen_details = {
+            row.get("job_url")
+            for row in load_jsonl(self.details_path)
+            if row.get("job_url")
+        }
+
+    @property
+    def playbook_path(self) -> Path:
+        return self.recording_dir / "playbook.json"
+
+    def save_snapshot(self, snapshot: dict) -> Path:
+        self.states_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+        state_path = self.states_dir / f"state_{stamp}.json"
+        write_json(state_path, snapshot)
+        compact = {
+            "captured_at": snapshot.get("captured_at") or utc_now(),
+            "url": snapshot.get("url"),
+            "title": snapshot.get("title"),
+            "job_count": len(snapshot.get("jobs") or []),
+            "category_count": len(snapshot.get("categories") or []),
+            "pagination_count": len(snapshot.get("pagination") or []),
+            "state_file": str(state_path.relative_to(self.root)),
+        }
+        append_jsonl(self.snapshots_path, compact)
+        self.save_jobs(snapshot.get("jobs") or [], snapshot.get("url") or "")
+        return state_path
+
+    def save_jobs(self, jobs: list[dict], source_url: str) -> int:
+        added = 0
+        company = self.company_name()
+        for job in jobs:
+            normalized = normalize_job(job, company, source_url)
+            job_url = normalized.get("job_url")
+            if not job_url or job_url in self._seen_jobs:
+                continue
+            append_jsonl(self.jobs_path, normalized)
+            self._seen_jobs.add(job_url)
+            added += 1
+        return added
+
+    def save_job_detail(self, detail: dict, company: str) -> bool:
+        job_url = detail.get("url")
+        if not job_url or job_url in self._seen_details:
+            return False
+        payload = {
+            "company": company,
+            "job_url": job_url,
+            "title": detail.get("title") or detail.get("page_title"),
+            "description_raw": detail.get("description_text") or detail.get("body_text") or "",
+            "headings": detail.get("headings") or [],
+            "metadata": detail.get("metadata") or {},
+            "captured_at": detail.get("captured_at") or utc_now(),
+        }
+        append_jsonl(self.details_path, payload)
+        self._seen_details.add(job_url)
+        return True
+
+    def company_name(self) -> str:
+        from .registry import get_site
+
+        return get_site(self.site)["company"]
+
+    def save_report(self, report: dict) -> Path:
+        path = self.output_dir / "last_run_report.json"
+        write_json(path, report)
+        return path
