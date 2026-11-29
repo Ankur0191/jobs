@@ -11,6 +11,8 @@ A local Playwright-based recorder and replay crawler for competitor career porta
 
 The recorder captures interaction evidence. It does not magically infer every loop from one click; for Bureau Veritas, demonstrate selecting all the required departments and applying the filter during the learning session. The exact interaction sequence is saved for replay. We can generalize repeated category selection into a site-specific loop after inspecting the first recording.
 
+**SGS special handling:** the replay engine recognizes the six department accordion buttons from your recording. It skips the finite number of `Show more` clicks performed during learning and clicks the current department’s `Show more` control repeatedly until it disappears or two consecutive clicks reveal no additional DOM content. Each department expansion is saved in the run report. A safety cap of 300 clicks per department prevents a stuck infinite loop; a cap or no-growth stop is reported as potentially incomplete.
+
 ## Requirements
 
 - Python 3.10+
