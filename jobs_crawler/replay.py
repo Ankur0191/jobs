@@ -393,7 +393,8 @@ def replay_site(
                         print(
                             f"[SGS] {department}: {expansion['show_more_clicks']} Show more clicks "
                             f"({expansion['stop_reason']}); remaining visible="
-                            f"{expansion['remaining_visible_show_more']}"
+                            f"{expansion['remaining_visible_show_more']}; "
+                            f"elapsed={expansion['elapsed_seconds']}s"
                         )
                     except Exception as exc:
                         report["action_failures"].append({
@@ -543,7 +544,8 @@ def replay_site(
     for item in report["sgs_department_expansions"]:
         print(
             f"  SGS {item['department']}: {item['show_more_clicks']} Show more clicks; "
-            f"{item['stop_reason']}; remaining visible={item['remaining_visible_show_more']}"
+            f"{item['stop_reason']}; remaining visible={item['remaining_visible_show_more']}; "
+            f"elapsed={item['elapsed_seconds']}s"
         )
     print(f"Report: {report_path}")
     print(f"Jobs: {storage.jobs_path}")
