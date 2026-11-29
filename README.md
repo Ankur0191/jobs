@@ -135,3 +135,22 @@ The normalized job record keeps stable common fields and leaves company/JD-speci
 ## Important
 
 This is the first working foundation. Website layouts change and some portals render listings inside embedded frames or fetch data through APIs. Inspect `recordings/<site>/states/` and the replay report after the first learning session. Use `--headed` until the playbook has been verified. Do not commit `browser-data/`, cookies, or private session material.
+
+## Workforce reporting
+
+After collecting jobs, generate title-frequency and geography summaries:
+
+    python -m jobs_crawler report --site sgs
+
+The report is written to output/sgs/reports/ (or output/<site>/reports/ for another supported site). It includes:
+
+- job_title_summary.csv: how many unique requisitions exist for each job title, plus the countries and exact locations where they are advertised.
+- job_title_region_summary.csv: each title split by country, with requisition count and city/location list.
+- country_summary.csv: total requisitions, distinct titles and locations per country.
+- location_summary.csv: requisitions grouped by the exact location string.
+- department_summary.csv and category_summary.csv: hiring distribution by organizational department and job-card category.
+- observation_frequency.csv: how often each job was seen by the crawler. This is a collection/debug metric, not the vacancy count.
+- report_summary.md and report_summary.json: readable and machine-readable executive summaries.
+
+Vacancy totals are deduplicated by job URL/job ID. Repeated titles with different requisition IDs remain separate vacancies. Title grouping normalizes case and whitespace but does not fuzzy-merge different job names. Country is derived from the final comma-separated part of the card location.
+
