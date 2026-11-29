@@ -53,8 +53,10 @@ def command_status() -> None:
         playbook = read_json(playbook_path, {})
         jobs_path = Path.cwd() / "output" / site / "jobs.jsonl"
         details_path = Path.cwd() / "output" / site / "job_details.jsonl"
+        observations_path = Path.cwd() / "output" / site / "job_observations.jsonl"
         job_count = sum(1 for line in jobs_path.open(encoding="utf-8") if line.strip()) if jobs_path.exists() else 0
         detail_count = sum(1 for line in details_path.open(encoding="utf-8") if line.strip()) if details_path.exists() else 0
+        observation_count = sum(1 for line in observations_path.open(encoding="utf-8") if line.strip()) if observations_path.exists() else 0
         print(f"{config['company']} ({site})")
         print(f"  Playbook: {'ready' if playbook else 'not learned'}")
         if playbook:
@@ -63,6 +65,7 @@ def command_status() -> None:
             print(f"  Last saved: {playbook.get('created_at', 'unknown')}")
         print(f"  Stored unique jobs: {job_count}")
         print(f"  Stored job details: {detail_count}")
+        print(f"  Job sightings: {observation_count}")
         print(f"  Start URL: {config['start_url']}")
         print()
 
