@@ -222,14 +222,20 @@ def _capture(page: Any, storage: SiteStorage, site: str, company: str, mode: str
     return snapshot
 
 
-def _collect_detail(page: Any, url: str, storage: SiteStorage, company: str) -> dict:
+def _collect_detail(
+    page: Any, url: str, storage: SiteStorage, company: str, listing_job: dict | None = None
+) -> dict:
     page.goto(url, wait_until="domcontentloaded", timeout=60000)
     page.wait_for_timeout(900)
     detail = extract_job_detail(page)
     detail["company"] = company
     detail["source_url"] = url
     detail.setdefault("captured_at", utc_now())
-    storage.save_job_detail(detail, company)
+    listing_job = listing_job or {}
+    detail["category"] = listing_job.get("category")
+    detail["location"] = listing_job.get("location")
+    detail["employment_type"] = listing_job.get("employment_type")
+    storage.save_job_detail(detail, company, listing_job=listing_job)
     return detail
 
 
@@ -434,15 +440,15 @@ def replay_site(
             storage.save_jobs(list(all_jobs.values()), page.url)
 
             if not skip_details:
-                job_urls = [
-                    url for url in all_jobs
+                job_items = [
+                    (url, job) for url, job in all_jobs.items()
                     if _same_company_domain(url, start_url, site) and _is_job_detail_url(url)
                 ]
-                job_urls = job_urls[: max(0, int(max_details))]
-                for detail_index, job_url in enumerate(job_urls, start=1):
+                job_items = job_items[: max(0, int(max_details))]
+                for detail_index, (job_url, listing_job) in enumerate(job_items, start=1):
                     report["detail_attempted"] += 1
                     try:
-                        detail = _collect_detail(page, job_url, storage, company)
+                        detail = _collect_detail(page, job_url, storage, company, listing_job=listing_job)
                         if detail.get("description_text") or detail.get("body_text"):
                             report["detail_saved"] += 1
                         else:
@@ -456,7 +462,7 @@ def replay_site(
                             "reason": str(exc)[:300],
                         })
                     if detail_index % 25 == 0:
-                        print(f"[details] {detail_index}/{len(job_urls)} visited")
+                        print(f"[details] {detail_index}/{len(job_items)} visited")
                     page.wait_for_timeout(500)
 
             try:
