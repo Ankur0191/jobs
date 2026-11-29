@@ -114,7 +114,9 @@ EXTRACTOR_JS = r"""
     const title = clean(anchor.innerText || anchor.textContent);
     if (!href || !title || title.length < 3 || title.length > 220) continue;
     const cardText = cardTextFor(anchor);
-    const looksLikeJob = jobUrlPattern.test(href) ||
+    const isSmartRecruitersJob =
+      /^https?:\/\/jobs\.smartrecruiters\.com\/[^/]+\/[^/?#]+/i.test(href);
+    const looksLikeJob = jobUrlPattern.test(href) || isSmartRecruitersJob ||
       /\b(view job|apply now|job details)\b/i.test(title);
     if (!looksLikeJob) continue;
     if (/\b(search jobs|job opportunities|all jobs|audit \/ certification)\b/i.test(title) &&
