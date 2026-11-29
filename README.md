@@ -1,0 +1,126 @@
+# RivalMap Workforce Intelligence Crawler
+
+A local Playwright-based recorder and replay crawler for competitor career portals. The first supported sites are SGS and Bureau Veritas.
+
+## What it does
+
+1. **Learn:** opens a persistent, headed Chromium profile so you can navigate the career site yourself. It records meaningful clicks, filter changes, text inputs, scrolling, SPA navigation, relevant network requests, and page snapshots.
+2. **Save:** writes a site-specific playbook, event log, network log, and DOM-derived observations under `recordings/<site>/`.
+3. **Replay:** replays the saved interaction sequence in Chromium (headless by default), captures job listings and follows pagination.
+4. **Enrich:** optionally visits discovered job-detail URLs and stores the full visible description text for later attribute extraction.
+
+The recorder captures interaction evidence. It does not magically infer every loop from one click; for Bureau Veritas, demonstrate selecting all the required departments and applying the filter during the learning session. The exact interaction sequence is saved for replay. We can generalize repeated category selection into a site-specific loop after inspecting the first recording.
+
+## Requirements
+
+- Python 3.10+
+- Chromium installed through Playwright
+- Windows, macOS, or Linux
+
+## Windows quick start (PowerShell)
+
+```powershell
+git clone https://github.com/Ankur0191/jobs.git
+cd jobs
+
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m playwright install chromium
+
+# First: teach the crawler how SGS works
+python -m jobs_crawler learn --site sgs
+
+# Then: teach it Bureau Veritas (select the departments you want included,
+# apply/show results, and optionally open one job to inspect the detail page)
+python -m jobs_crawler learn --site bureau_veritas
+
+# Replay a learned site in a visible browser while validating selectors
+python -m jobs_crawler replay --site sgs --headed
+
+# Run headless after the playbook has been validated
+python -m jobs_crawler replay --site sgs --headless
+
+# Replay Bureau Veritas and collect up to 500 job detail pages
+python -m jobs_crawler replay --site bureau_veritas --headless --max-details 500
+```
+
+The learning command opens the configured career URL. While Chromium is open, use the website normally. When finished, return to the terminal and press Enter. The browser profile is persistent in `browser-data/<site>/`, so ordinary consent choices and session state can persist locally between runs.
+
+If PowerShell blocks virtual-environment activation, run:
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+```
+
+## Linux / macOS
+
+```bash
+git clone https://github.com/Ankur0191/jobs.git
+cd jobs
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip
+pip install -r requirements.txt
+python -m playwright install chromium
+
+python -m jobs_crawler learn --site sgs
+python -m jobs_crawler learn --site bureau_veritas
+python -m jobs_crawler replay --site sgs --headed
+python -m jobs_crawler replay --site bureau_veritas --headless --max-details 500
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `learn --site <site>` | Start a headed interactive learning session |
+| `replay --site <site>` | Replay the site's saved actions, capture listings and paginate |
+| `status` | Show which playbooks exist and the last learning session |
+| `list-sites` | List supported site keys and configured starting URLs |
+
+Supported site keys: `sgs`, `bureau_veritas`.
+
+Useful options:
+- `--url <URL>`: override the configured start URL for a learning or replay run.
+- `--headed`: show Chromium during replay; default is headless.
+- `--max-pages 100`: cap pagination traversal.
+- `--max-details 500`: cap job-detail visits.
+- `--skip-details`: collect listing cards without opening each individual job.
+- `--slow-mo 250`: slow down replay actions (milliseconds).
+
+## Repository output
+
+```text
+recordings/
+  sgs/
+    playbook.json
+    events.jsonl
+    network.jsonl
+    states/
+  bureau_veritas/
+    ...
+output/
+  sgs/
+    jobs.jsonl
+    job_details.jsonl
+    snapshots.jsonl
+  bureau_veritas/
+    ...
+browser-data/             # persistent local profiles; never commit these
+```
+
+The normalized job record keeps stable common fields and leaves company/JD-specific fields in `attributes`. Original card text and raw description text are retained so extraction rules can improve later.
+
+## Data-quality safeguards
+
+- Stable job URLs are deduplicated.
+- Pagination and detail visits have configurable limits.
+- Replay writes a report containing executed actions, selector failures, pages visited, jobs found, and detail-page failures.
+- Network requests are observed for debugging, but cookies, authorization headers, and request bodies are not exported.
+- The crawler uses one browser context and sequential requests with a delay. It does not attempt to bypass logins, CAPTCHAs, access controls, or rate limits. Follow each site's terms and stop if the site blocks automated access.
+
+## Important
+
+This is the first working foundation. Website layouts change and some portals render listings inside embedded frames or fetch data through APIs. Inspect `recordings/<site>/states/` and the replay report after the first learning session. Use `--headed` until the playbook has been verified. Do not commit `browser-data/`, cookies, or private session material.
