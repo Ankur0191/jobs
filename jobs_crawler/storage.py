@@ -129,6 +129,7 @@ class SiteStorage:
         self.jobs_path = self.output_dir / "jobs.jsonl"
         self.details_path = self.output_dir / "job_details.jsonl"
         self.snapshots_path = self.output_dir / "snapshots.jsonl"
+        self.observations_path = self.output_dir / "job_observations.jsonl"
         self._seen_jobs = {
             row.get("job_url")
             for row in load_jsonl(self.jobs_path)
@@ -159,6 +160,11 @@ class SiteStorage:
             "state_file": str(state_path.relative_to(self.root)),
         }
         append_jsonl(self.snapshots_path, compact)
+        self.save_job_observations(
+            snapshot.get("jobs") or [],
+            snapshot.get("url") or "",
+            snapshot.get("captured_at") or utc_now(),
+        )
         self.save_jobs(snapshot.get("jobs") or [], snapshot.get("url") or "")
         return state_path
 
@@ -172,6 +178,26 @@ class SiteStorage:
                 continue
             append_jsonl(self.jobs_path, normalized)
             self._seen_jobs.add(job_url)
+            added += 1
+        return added
+
+    def save_job_observations(self, jobs: list[dict], source_url: str, observed_at: str) -> int:
+        """Append a dated sighting so later runs can measure hiring changes."""
+        added = 0
+        company = self.company_name()
+        for job in jobs:
+            job_url = (job.get("url") or "").strip()
+            if not job_url:
+                continue
+            append_jsonl(self.observations_path, {
+                "company": company,
+                "job_id": job.get("job_id"),
+                "title": job.get("title"),
+                "job_url": job_url,
+                "source_url": source_url,
+                "observed_at": observed_at,
+                "raw_card_text": (job.get("card_text") or "")[:3500],
+            })
             added += 1
         return added
 
