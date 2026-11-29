@@ -12,7 +12,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .extractor import extract_job_detail, extract_page
-from .adapters.sgs import department_name_from_recorded_action, expand_department_until_exhausted
+from .adapters.sgs import DEPARTMENTS, expand_department_until_exhausted
 from .registry import get_site
 from .storage import SiteStorage, read_json, utc_now, write_json
 
@@ -101,24 +101,39 @@ def _replay_action(page: Any, action: dict, start_url: str, site: str) -> tuple[
         return True, "ignored non-listing SPA navigation"
 
     if kind == "scroll":
+        delta_y = target.get("delta_y")
+        delta_x = target.get("delta_x")
+        css = target.get("css") or ""
+        if delta_y is not None or delta_x is not None:
+            movement = {"left": float(delta_x or 0), "top": float(delta_y or 0)}
+            if target.get("is_document") or not css:
+                page.evaluate("(delta) => window.scrollBy(delta.left, delta.top)", movement)
+            else:
+                try:
+                    locator = page.locator(css).first
+                    if locator.count():
+                        locator.evaluate("(el, delta) => el.scrollBy(delta.left, delta.top)", movement)
+                    else:
+                        page.evaluate("(delta) => window.scrollBy(delta.left, delta.top)", movement)
+                except Exception:
+                    page.evaluate("(delta) => window.scrollBy(delta.left, delta.top)", movement)
+            return True, "scroll displacement replayed"
+
+        # Backward compatibility for playbooks recorded before delta capture.
         top = int(target.get("scroll_top") or 0)
         left = int(target.get("scroll_left") or 0)
-        css = target.get("css") or ""
         if target.get("is_document") or not css:
             page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
         else:
             try:
                 locator = page.locator(css).first
                 if locator.count():
-                    locator.evaluate(
-                        "(el, pos) => el.scrollTo(pos.left, pos.top)",
-                        {"left": left, "top": top},
-                    )
+                    locator.evaluate("(el, pos) => el.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
                 else:
                     page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
             except Exception:
                 page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
-        return True, "scroll restored"
+        return True, "legacy absolute scroll restored"
 
     if kind not in ("click", "change"):
         return True, "event not replayed"
@@ -300,75 +315,72 @@ def replay_site(
             initial_snapshot = _capture(page, storage, site, company, "replay")
             _track_categories(initial_snapshot, detected_categories)
 
-            for index, action in enumerate(actions, start=1):
-                target = action.get("target") or {}
-                recorded_name = (target.get("name") or target.get("text") or "").strip()
-                department = department_name_from_recorded_action(action) if site == "sgs" else None
-
-                if site == "sgs" and action.get("kind") == "scroll":
-                    # Recorded pixel offsets depend on the user's viewport.
-                    # Locator clicks below scroll each required control into view.
-                    ok, message = True, "recorded scroll skipped; adapter scrolls controls into view"
-                elif site == "sgs" and action.get("kind") == "click" and recorded_name.casefold() == "show more":
-                    # Do not replay the limited number of clicks in the human
-                    # demonstration. The adapter expands to the end.
-                    ok, message = True, "recorded Show more skipped; handled until exhausted per department"
-                elif site == "sgs" and action.get("kind") == "click" and recorded_name.casefold() == "close":
-                    ok, message = True, "recorded close skipped; preserve expanded department results"
-                elif department:
+            if site == "sgs":
+                # The learning session contains human scroll positions and
+                # incidental clicks. Do not replay those. The supplied SGS URL
+                # already carries its filter query; enumerate the known
+                # department accordions and fully expand each one deterministically.
+                report["recorded_actions_ignored"] = len(actions)
+                report["actions_total"] = len(DEPARTMENTS)
+                for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
                         expansion = expand_department_until_exhausted(page, department)
                         report["sgs_department_expansions"].append(expansion)
-                        ok = expansion["exhausted"]
-                        message = (
-                            f"expanded {department}: {expansion['show_more_clicks']} Show more clicks; "
-                            f"{expansion['stop_reason']}"
-                        )
-                        category_snapshot = _capture(page, storage, site, company, "sgs_department_exhausted")
+                        _capture_mode = "sgs_department_exhausted"
+                        category_snapshot = _capture(page, storage, site, company, _capture_mode)
                         _track_categories(category_snapshot, detected_categories)
                         for job in category_snapshot.get("jobs") or []:
                             if job.get("url"):
                                 all_jobs[job["url"]] = job
-                        if not expansion["exhausted"]:
+
+                        if expansion["exhausted"]:
+                            report["actions_succeeded"] += 1
+                        else:
+                            report["action_failures"].append({
+                                "index": index,
+                                "kind": "expand_department",
+                                "target": {"name": department},
+                                "reason": expansion["stop_reason"],
+                            })
                             report["warnings"].append(
                                 f"{department} may be incomplete: {expansion['stop_reason']}; "
                                 f"remaining visible Show more controls={expansion['remaining_visible_show_more']}"
                             )
                         print(
                             f"[SGS] {department}: {expansion['show_more_clicks']} Show more clicks "
-                            f"({expansion['stop_reason']})"
+                            f"({expansion['stop_reason']}); remaining visible="
+                            f"{expansion['remaining_visible_show_more']}"
                         )
                     except Exception as exc:
-                        ok, message = False, str(exc)[:300]
-                else:
+                        report["action_failures"].append({
+                            "index": index,
+                            "kind": "expand_department",
+                            "target": {"name": department},
+                            "reason": str(exc)[:300],
+                        })
+                        print(f"[SGS] {department}: ERROR {str(exc)[:220]}")
+            else:
+                # Non-SGS sites continue using the recorded workflow until
+                # their own explicit, safe site adapters are implemented.
+                for index, action in enumerate(actions, start=1):
                     ok, message = _replay_action(page, action, start_url, site)
-
-                if ok:
-                    report["actions_succeeded"] += 1
-                else:
-                    report["action_failures"].append({
-                        "index": index,
-                        "kind": action.get("kind"),
-                        "target": action.get("target"),
-                        "reason": message,
-                    })
-                is_sgs_handled_action = (
-                    site == "sgs"
-                    and (
-                        action.get("kind") == "scroll"
-                        or recorded_name.casefold() in ("show more", "close")
-                        or department is not None
-                    )
-                )
-                if not is_sgs_handled_action:
+                    if ok:
+                        report["actions_succeeded"] += 1
+                    else:
+                        report["action_failures"].append({
+                            "index": index,
+                            "kind": action.get("kind"),
+                            "target": action.get("target"),
+                            "reason": message,
+                        })
                     try:
                         page.wait_for_timeout(450)
                         action_snapshot = _capture(page, storage, site, company, "replay")
                         _track_categories(action_snapshot, detected_categories)
                     except Exception as exc:
                         report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
-                if index % 25 == 0:
-                    print(f"[replay] {index}/{len(actions)} actions processed")
+                    if index % 25 == 0:
+                        print(f"[replay] {index}/{len(actions)} actions processed")
 
             # Preserve the last observed non-detail URL if the recorded sequence
             # happened to navigate directly to a detail page.
