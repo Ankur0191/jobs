@@ -64,6 +64,16 @@ def load_jsonl(path: Path) -> list[dict]:
     return rows
 
 
+def rewrite_jsonl(path: Path, rows: list[dict]) -> None:
+    """Atomically rewrite a JSONL file, preserving one current row per key."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    with temporary.open("w", encoding="utf-8") as handle:
+        for row in rows:
+            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    temporary.replace(path)
+
+
 def job_id_from_url(url: str) -> str | None:
     parsed = urlparse(url or "")
     query = parsed.query
@@ -131,16 +141,18 @@ class SiteStorage:
         self.details_path = self.output_dir / "job_details.jsonl"
         self.snapshots_path = self.output_dir / "snapshots.jsonl"
         self.observations_path = self.output_dir / "job_observations.jsonl"
-        self._seen_jobs = {
-            row.get("job_url")
+        self._jobs_by_url = {
+            row.get("job_url"): row
             for row in load_jsonl(self.jobs_path)
             if row.get("job_url")
         }
-        self._seen_details = {
-            row.get("job_url")
+        self._seen_jobs = set(self._jobs_by_url)
+        self._details_by_url = {
+            row.get("job_url"): row
             for row in load_jsonl(self.details_path)
             if row.get("job_url")
         }
+        self._seen_details = set(self._details_by_url)
 
     @property
     def playbook_path(self) -> Path:
@@ -170,16 +182,41 @@ class SiteStorage:
         return state_path
 
     def save_jobs(self, jobs: list[dict], source_url: str) -> int:
+        """Insert new jobs and enrich existing rows when better card data appears."""
         added = 0
+        changed = False
         company = self.company_name()
+        enrich_fields = (
+            "job_id", "title", "category", "department", "business_unit",
+            "location", "country", "employment_type", "posted_date",
+            "closing_date", "job_url", "source_url", "raw_card_text",
+        )
         for job in jobs:
             normalized = normalize_job(job, company, source_url)
             job_url = normalized.get("job_url")
-            if not job_url or job_url in self._seen_jobs:
+            if not job_url:
                 continue
-            append_jsonl(self.jobs_path, normalized)
-            self._seen_jobs.add(job_url)
-            added += 1
+
+            existing = self._jobs_by_url.get(job_url)
+            if existing is None:
+                self._jobs_by_url[job_url] = normalized
+                self._seen_jobs.add(job_url)
+                added += 1
+                changed = True
+                continue
+
+            merged = dict(existing)
+            for field in enrich_fields:
+                new_value = normalized.get(field)
+                if new_value not in (None, "") and merged.get(field) != new_value:
+                    merged[field] = new_value
+            merged["last_seen_at"] = utc_now()
+            if merged != existing:
+                self._jobs_by_url[job_url] = merged
+                changed = True
+
+        if changed:
+            rewrite_jsonl(self.jobs_path, list(self._jobs_by_url.values()))
         return added
 
     def save_job_observations(self, jobs: list[dict], source_url: str, observed_at: str) -> int:
@@ -205,22 +242,33 @@ class SiteStorage:
     def save_job_detail(self, detail: dict, company: str, listing_job: dict | None = None) -> bool:
         listing_job = listing_job or {}
         job_url = detail.get("url")
-        if not job_url or job_url in self._seen_details:
+        if not job_url:
             return False
         payload = {
             "company": company,
             "job_url": job_url,
             "title": detail.get("title") or detail.get("page_title") or listing_job.get("title"),
-            "category": listing_job.get("category"),
-            "location": listing_job.get("location"),
-            "employment_type": listing_job.get("employment_type"),
+            "category": listing_job.get("category") or detail.get("category"),
+            "location": listing_job.get("location") or detail.get("location"),
+            "employment_type": listing_job.get("employment_type") or detail.get("employment_type"),
             "description_raw": detail.get("description_text") or detail.get("body_text") or "",
             "headings": detail.get("headings") or [],
             "metadata": detail.get("metadata") or {},
             "captured_at": detail.get("captured_at") or utc_now(),
         }
-        append_jsonl(self.details_path, payload)
-        self._seen_details.add(job_url)
+
+        existing = self._details_by_url.get(job_url)
+        if existing is None:
+            self._details_by_url[job_url] = payload
+            self._seen_details.add(job_url)
+        else:
+            merged = dict(existing)
+            for field, value in payload.items():
+                if value not in (None, "", [], {}):
+                    merged[field] = value
+            self._details_by_url[job_url] = merged
+
+        rewrite_jsonl(self.details_path, list(self._details_by_url.values()))
         return True
 
     def company_name(self) -> str:
