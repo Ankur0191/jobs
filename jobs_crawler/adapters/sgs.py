@@ -169,6 +169,7 @@ def _wait_for_new_cards(article: Any, before_count: int, timeout_ms: int = 12000
           }
           let finished = false;
           let observer = null;
+          let missingButtonTimer = null;
           const read = () => {
             const cards = content.querySelectorAll(
               '[class*="ResultItemSmartRecruiters_a-result-item-smart-recruiters"]'
@@ -185,12 +186,29 @@ def _wait_for_new_cards(article: Any, before_count: int, timeout_ms: int = 12000
             finished = true;
             if (observer) observer.disconnect();
             clearTimeout(timer);
+            if (missingButtonTimer) clearTimeout(missingButtonTimer);
             resolve(result);
           };
           const check = () => {
             const state = read();
-            if (state.cardCount > args.beforeCount || state.showMoreCount === 0) {
+            if (state.cardCount > args.beforeCount) {
               finish(state);
+              return;
+            }
+            // Some React loading states temporarily remove the button before
+            // appending the next batch. Treat it as exhaustion only if it
+            // remains absent for 1.5 seconds without any card growth.
+            if (state.showMoreCount === 0 && !missingButtonTimer) {
+              missingButtonTimer = setTimeout(() => {
+                const latest = read();
+                if (latest.cardCount <= args.beforeCount && latest.showMoreCount === 0) {
+                  finish(latest);
+                }
+                missingButtonTimer = null;
+              }, 1500);
+            } else if (state.showMoreCount > 0 && missingButtonTimer) {
+              clearTimeout(missingButtonTimer);
+              missingButtonTimer = null;
             }
           };
           const timer = setTimeout(() => finish(read()), args.timeoutMs);
