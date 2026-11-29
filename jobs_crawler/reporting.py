@@ -167,8 +167,11 @@ def build_workforce_report(
 
     title_region_summary = []
     for (title_key, country), group in by_title_country.items():
+        # Use the global title group's canonical display spelling so case-only
+        # variants do not look like different jobs in different countries.
+        canonical_title = _display_title(by_title[title_key])
         title_region_summary.append({
-            "job_title": _display_title(group),
+            "job_title": canonical_title,
             "country": country,
             "unique_requisitions": _unique_count(group),
             "location_count": len({_text(row.get("location")) or "Unknown" for row in group}),
