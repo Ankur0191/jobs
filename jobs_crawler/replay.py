@@ -343,30 +343,34 @@ def replay_site(
                 for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
                         def save_sgs_checkpoint(
-                            phase: str, click_number: int, state: dict, article: Any
+                            phase: str, click_number: int, state: dict,
+                            article: Any, start_index: int
                         ) -> None:
-                            # Only scrape cards within the department article
-                            # currently being expanded. This avoids accidentally
-                            # assigning cards from collapsed or previous panels.
-                            department_jobs = extract_department_jobs(article, department)
-                            checkpoint = extract_page(page)
-                            checkpoint["site"] = site
-                            checkpoint["company"] = company
-                            checkpoint["recording_mode"] = f"sgs_{phase}"
-                            checkpoint["captured_at"] = utc_now()
-                            checkpoint["department"] = department
-                            checkpoint["jobs"] = department_jobs
-                            storage.save_snapshot(checkpoint)
-                            _track_categories(checkpoint, detected_categories)
-
+                            # The adapter passes the index where the newly
+                            # appended batch starts. Extract only that batch in
+                            # one browser-side evaluation.
+                            department_jobs = extract_department_jobs(
+                                article,
+                                department,
+                                start_index=start_index,
+                            )
+                            new_jobs = []
                             for job in department_jobs:
                                 job["source_department"] = department
-                                if job.get("url"):
-                                    all_jobs[job["url"]] = job
+                                job_url = job.get("url")
+                                if job_url and job_url not in all_jobs:
+                                    all_jobs[job_url] = job
+                                    new_jobs.append(job)
+
+                            saved = storage.save_incremental_job_batch(
+                                new_jobs,
+                                page.url,
+                                phase=f"{department}:{phase}:{click_number}",
+                            )
                             print(
                                 f"[SGS] {department} | {phase} #{click_number} | "
-                                f"{len(department_jobs)} jobs in this accordion | "
-                                f"{len(all_jobs)} unique jobs across all departments"
+                                f"{len(new_jobs)} new cards extracted | "
+                                f"{saved} saved | {len(all_jobs)} unique jobs total"
                             )
 
                         expansion = expand_department_until_exhausted(
