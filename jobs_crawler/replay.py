@@ -330,14 +330,33 @@ def replay_site(
                 report["actions_total"] = len(DEPARTMENTS)
                 for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
-                        expansion = expand_department_until_exhausted(page, department)
+                        def save_sgs_checkpoint(phase: str, click_number: int, state: dict) -> None:
+                            # Capture the currently visible jobs immediately after
+                            # opening the accordion and after every successful
+                            # Show more load, before issuing the next click.
+                            checkpoint = _capture(
+                                page,
+                                storage,
+                                site,
+                                company,
+                                f"sgs_{phase}",
+                            )
+                            _track_categories(checkpoint, detected_categories)
+                            for job in checkpoint.get("jobs") or []:
+                                if job.get("url"):
+                                    all_jobs[job["url"]] = job
+                            print(
+                                f"[SGS] {department} | {phase} #{click_number} | "
+                                f"{len(checkpoint.get('jobs') or [])} visible job cards | "
+                                f"{len(all_jobs)} unique jobs collected"
+                            )
+
+                        expansion = expand_department_until_exhausted(
+                            page,
+                            department,
+                            on_progress=save_sgs_checkpoint,
+                        )
                         report["sgs_department_expansions"].append(expansion)
-                        _capture_mode = "sgs_department_exhausted"
-                        category_snapshot = _capture(page, storage, site, company, _capture_mode)
-                        _track_categories(category_snapshot, detected_categories)
-                        for job in category_snapshot.get("jobs") or []:
-                            if job.get("url"):
-                                all_jobs[job["url"]] = job
 
                         if expansion["exhausted"]:
                             report["actions_succeeded"] += 1
