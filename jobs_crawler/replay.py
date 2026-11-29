@@ -1,0 +1,393 @@
+"""Playbook replay, listing pagination, and job-detail collection."""
+
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+from playwright.sync_api import sync_playwright
+
+from .extractor import extract_job_detail, extract_page
+from .registry import get_site
+from .storage import SiteStorage, read_json, utc_now, write_json
+
+
+def _is_job_detail_url(url: str) -> bool:
+    path = urlparse(url).path.lower()
+    query = urlparse(url).query.lower()
+    if re.search(r"/job/", path):
+        return True
+    if re.search(r"/jobs/[a-z0-9_-]{5,}(?:/|$)", path):
+        return True
+    return any(token in query for token in ("jobid=", "job_id=", "requisitionid=", "positionid="))
+
+
+def _same_company_domain(url: str, start_url: str, site: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    start_host = (urlparse(start_url).hostname or "").lower()
+    if not host or not start_host:
+        return False
+    if host == start_host:
+        return True
+    suffixes = {
+        "sgs": ("sgs.com",),
+        "bureau_veritas": ("bureauveritas.com",),
+    }
+    allowed = suffixes.get(site, ())
+    return any(host == suffix or host.endswith("." + suffix) for suffix in allowed)
+
+
+def _locator_for_target(page: Any, target: dict):
+    css = target.get("css")
+    if css:
+        try:
+            locator = page.locator(css).first
+            if locator.count() and locator.is_visible():
+                return locator
+        except Exception:
+            pass
+
+    role = target.get("role")
+    name = (target.get("name") or target.get("text") or "").strip()
+    if role and name:
+        try:
+            locator = page.get_by_role(role, name=name, exact=True).first
+            if locator.count() and locator.is_visible():
+                return locator
+        except Exception:
+            pass
+
+    text = (target.get("text") or target.get("name") or "").strip()
+    if text:
+        try:
+            locator = page.get_by_text(text, exact=True).first
+            if locator.count() and locator.is_visible():
+                return locator
+        except Exception:
+            pass
+
+    href = target.get("href")
+    if href:
+        try:
+            locator = page.locator("a[href]").filter(has_text=text).first if text else page.locator("a[href]").first
+            count = page.locator("a[href]").count()
+            for index in range(min(count, 200)):
+                candidate = page.locator("a[href]").nth(index)
+                if candidate.get_attribute("href") == href and candidate.is_visible():
+                    return candidate
+        except Exception:
+            pass
+    return None
+
+
+def _replay_action(page: Any, action: dict, start_url: str, site: str) -> tuple[bool, str]:
+    kind = action.get("kind")
+    target = action.get("target") or {}
+
+    if kind == "spa_navigation":
+        url = action.get("url") or ""
+        if url and not _is_job_detail_url(url) and _same_company_domain(url, start_url, site):
+            if page.url != url:
+                page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            return True, "SPA navigation"
+        return True, "ignored non-listing SPA navigation"
+
+    if kind == "scroll":
+        top = int(target.get("scroll_top") or 0)
+        left = int(target.get("scroll_left") or 0)
+        css = target.get("css") or ""
+        if target.get("is_document") or not css:
+            page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
+        else:
+            try:
+                locator = page.locator(css).first
+                if locator.count():
+                    locator.evaluate(
+                        "(el, pos) => el.scrollTo(pos.left, pos.top)",
+                        {"left": left, "top": top},
+                    )
+                else:
+                    page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
+            except Exception:
+                page.evaluate("(pos) => window.scrollTo(pos.left, pos.top)", {"left": left, "top": top})
+        return True, "scroll restored"
+
+    if kind not in ("click", "change"):
+        return True, "event not replayed"
+
+    if target.get("sensitive_value_omitted"):
+        return False, "sensitive form value was not recorded"
+
+    href = target.get("href") or ""
+    if target.get("is_job_link") or (href and _is_job_detail_url(href)):
+        return True, "skipped demonstration job click; detail pages are collected separately"
+
+    if href and not href.startswith(("http://", "https://", "/")):
+        return False, "unsupported link target"
+
+    if href.startswith(("http://", "https://")) and not _same_company_domain(href, start_url, site):
+        return True, "skipped external-domain click"
+
+    locator = _locator_for_target(page, target)
+    if locator is None:
+        return False, "could not resolve recorded selector"
+
+    try:
+        tag = (target.get("tag") or "").lower()
+        input_type = (target.get("type") or "").lower()
+        if kind == "change":
+            value = target.get("value")
+            if tag == "select" and value is not None:
+                locator.select_option(value=str(value), timeout=6000)
+            elif input_type in ("checkbox", "radio"):
+                checked = bool(target.get("checked"))
+                if checked:
+                    locator.check(timeout=6000)
+                else:
+                    locator.uncheck(timeout=6000)
+            elif tag in ("input", "textarea") and value is not None:
+                locator.fill(str(value), timeout=6000)
+            else:
+                locator.click(timeout=6000)
+        else:
+            locator.click(timeout=8000)
+        return True, "action executed"
+    except PlaywrightTimeoutError:
+        return False, "timed out waiting for recorded control"
+    except Exception as exc:
+        return False, str(exc)[:300]
+
+
+def _page_number(url: str) -> int | None:
+    query = parse_qs(urlparse(url).query)
+    for key in ("page", "pageNumber", "page_number", "p"):
+        values = query.get(key)
+        if values:
+            try:
+                return int(values[0])
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _next_page_url(snapshot: dict, current_url: str) -> str | None:
+    candidates = snapshot.get("pagination") or []
+    for item in candidates:
+        if item.get("is_next") and item.get("href") and item["href"] != current_url:
+            return item["href"]
+
+    current_number = _page_number(current_url)
+    numbered = []
+    for item in candidates:
+        href = item.get("href") or ""
+        number = _page_number(href)
+        if number is not None and (current_number is None or number > current_number):
+            numbered.append((number, href))
+    if numbered:
+        numbered.sort(key=lambda pair: pair[0])
+        return numbered[0][1]
+    return None
+
+
+def _capture(page: Any, storage: SiteStorage, site: str, company: str, mode: str) -> dict:
+    snapshot = extract_page(page)
+    snapshot["site"] = site
+    snapshot["company"] = company
+    snapshot["recording_mode"] = mode
+    snapshot["captured_at"] = utc_now()
+    storage.save_snapshot(snapshot)
+    return snapshot
+
+
+def _collect_detail(page: Any, url: str, storage: SiteStorage, company: str) -> dict:
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_timeout(900)
+    detail = extract_job_detail(page)
+    detail["company"] = company
+    detail["source_url"] = url
+    detail.setdefault("captured_at", utc_now())
+    storage.save_job_detail(detail, company)
+    return detail
+
+
+def replay_site(
+    site: str,
+    start_url: str,
+    headless: bool = True,
+    max_pages: int = 100,
+    max_details: int = 500,
+    skip_details: bool = False,
+    slow_mo: int = 0,
+) -> Path:
+    config = get_site(site)
+    company = config["company"]
+    storage = SiteStorage(site)
+    playbook = read_json(storage.playbook_path)
+    if not playbook:
+        raise FileNotFoundError(
+            f"No playbook found for {site}. Run: python -m jobs_crawler learn --site {site}"
+        )
+
+    actions = playbook.get("actions") or []
+    report = {
+        "site": site,
+        "company": company,
+        "start_url": start_url,
+        "started_at": utc_now(),
+        "mode": "headless" if headless else "headed",
+        "actions_total": len(actions),
+        "actions_succeeded": 0,
+        "action_failures": [],
+        "listing_pages": [],
+        "jobs_discovered": 0,
+        "detail_attempted": 0,
+        "detail_saved": 0,
+        "detail_failures": [],
+        "warnings": [],
+    }
+
+    user_data_dir = Path.cwd() / "browser-data" / site
+    user_data_dir.mkdir(parents=True, exist_ok=True)
+    artifacts_dir = Path.cwd() / "artifacts"
+    artifacts_dir.mkdir(parents=True, exist_ok=True)
+    trace_path = artifacts_dir / f"{site}_replay_trace.zip"
+
+    all_jobs: dict[str, dict] = {}
+    visited_pages: set[str] = set()
+    with sync_playwright() as playwright:
+        context = playwright.chromium.launch_persistent_context(
+            user_data_dir=str(user_data_dir),
+            headless=headless,
+            slow_mo=max(0, int(slow_mo)),
+            no_viewport=True,
+            args=["--start-maximized"],
+        )
+        context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        page = context.pages[0] if context.pages else context.new_page()
+        try:
+            page.goto(start_url, wait_until="domcontentloaded", timeout=90000)
+            page.wait_for_timeout(1300)
+            _capture(page, storage, site, company, "replay")
+
+            for index, action in enumerate(actions, start=1):
+                ok, message = _replay_action(page, action, start_url, site)
+                if ok:
+                    report["actions_succeeded"] += 1
+                else:
+                    report["action_failures"].append({
+                        "index": index,
+                        "kind": action.get("kind"),
+                        "target": action.get("target"),
+                        "reason": message,
+                    })
+                try:
+                    page.wait_for_timeout(450)
+                    _capture(page, storage, site, company, "replay")
+                except Exception as exc:
+                    report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
+                if index % 25 == 0:
+                    print(f"[replay] {index}/{len(actions)} actions processed")
+
+            # Preserve the last observed non-detail URL if the recorded sequence
+            # happened to navigate directly to a detail page.
+            if _is_job_detail_url(page.url):
+                candidates = [
+                    url for url in (playbook.get("visited_urls") or [])
+                    if _same_company_domain(url, start_url, site) and not _is_job_detail_url(url)
+                ]
+                if candidates:
+                    try:
+                        page.goto(candidates[-1], wait_until="domcontentloaded", timeout=60000)
+                        page.wait_for_timeout(900)
+                    except Exception as exc:
+                        report["warnings"].append(f"Could not restore listing URL: {str(exc)[:200]}")
+
+            # Walk pagination from the resulting filtered listing. The category
+            # selections demonstrated by the user remain in effect.
+            for page_index in range(max(1, int(max_pages))):
+                current_url = page.url
+                if current_url in visited_pages:
+                    report["warnings"].append("Pagination stopped because a page URL repeated.")
+                    break
+                visited_pages.add(current_url)
+                snapshot = _capture(page, storage, site, company, "listing_crawl")
+                report["listing_pages"].append({
+                    "url": current_url,
+                    "jobs_on_page": len(snapshot.get("jobs") or []),
+                    "categories_on_page": len(snapshot.get("categories") or []),
+                })
+                for job in snapshot.get("jobs") or []:
+                    if job.get("url"):
+                        all_jobs[job["url"]] = job
+
+                next_url = _next_page_url(snapshot, current_url)
+                if not next_url:
+                    break
+                if not _same_company_domain(next_url, start_url, site):
+                    report["warnings"].append("Pagination link left the company's approved domain; stopped.")
+                    break
+                try:
+                    page.goto(next_url, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_timeout(1000)
+                except Exception as exc:
+                    report["warnings"].append(f"Pagination navigation failed: {str(exc)[:250]}")
+                    break
+                if page_index == max_pages - 1:
+                    report["warnings"].append(f"Reached max_pages limit ({max_pages}).")
+
+            report["jobs_discovered"] = len(all_jobs)
+            storage.save_jobs(list(all_jobs.values()), page.url)
+
+            if not skip_details:
+                job_urls = [
+                    url for url in all_jobs
+                    if _same_company_domain(url, start_url, site) and _is_job_detail_url(url)
+                ]
+                job_urls = job_urls[: max(0, int(max_details))]
+                for detail_index, job_url in enumerate(job_urls, start=1):
+                    report["detail_attempted"] += 1
+                    try:
+                        detail = _collect_detail(page, job_url, storage, company)
+                        if detail.get("description_text") or detail.get("body_text"):
+                            report["detail_saved"] += 1
+                        else:
+                            report["detail_failures"].append({
+                                "url": job_url,
+                                "reason": "Page opened but no substantial visible description was detected.",
+                            })
+                    except Exception as exc:
+                        report["detail_failures"].append({
+                            "url": job_url,
+                            "reason": str(exc)[:300],
+                        })
+                    if detail_index % 25 == 0:
+                        print(f"[details] {detail_index}/{len(job_urls)} visited")
+                    page.wait_for_timeout(500)
+
+            try:
+                context.tracing.stop(path=str(trace_path))
+            except Exception as exc:
+                report["warnings"].append(f"Trace save warning: {str(exc)[:200]}")
+        finally:
+            context.close()
+
+    report["completed_at"] = utc_now()
+    report["action_failure_count"] = len(report["action_failures"])
+    report["detail_failure_count"] = len(report["detail_failures"])
+    report["trace_file"] = str(trace_path)
+    report_path = storage.save_report(report)
+
+    print()
+    print(f"Replay complete: {company}")
+    print(f"Actions: {report['actions_succeeded']}/{report['actions_total']} successful")
+    print(f"Listing pages: {len(report['listing_pages'])}")
+    print(f"Unique job links discovered: {report['jobs_discovered']}")
+    print(f"Job detail pages saved: {report['detail_saved']}/{report['detail_attempted']}")
+    print(f"Report: {report_path}")
+    print(f"Jobs: {storage.jobs_path}")
+    print(f"Job details: {storage.details_path}")
+    return report_path
