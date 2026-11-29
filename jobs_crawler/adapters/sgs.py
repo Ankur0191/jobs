@@ -286,14 +286,15 @@ def extract_department_jobs(
 
 
 def _notify_progress(
-    callback: Callable[[str, int, dict, Any], Any] | None,
+    callback: Callable[[str, int, dict, Any, int], Any] | None,
     phase: str,
     click_number: int,
     state: dict,
     article: Any,
+    start_index: int,
 ) -> None:
     if callback is not None:
-        callback(phase, click_number, state, article)
+        callback(phase, click_number, state, article, start_index)
 
 
 def _click_show_more(page: Any, button: Any) -> None:
