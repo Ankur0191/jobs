@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rivalmap.ai/schemas/workforce-job.schema.json",
+  "title": "RivalMap Workforce Job Record",
+  "type": "object",
+  "required": ["company", "title", "job_url", "first_seen_at", "last_seen_at"],
+  "properties": {
+    "company": {"type": "string"},
+    "job_id": {"type": ["string", "null"]},
+    "title": {"type": ["string", "null"]},
+    "department": {"type": ["string", "null"]},
+    "business_unit": {"type": ["string", "null"]},
+    "location": {"type": ["string", "null"]},
+    "country": {"type": ["string", "null"]},
+    "employment_type": {"type": ["string", "null"]},
+    "posted_date": {"type": ["string", "null"]},
+    "closing_date": {"type": ["string", "null"]},
+    "job_url": {"type": ["string", "null"], "format": "uri"},
+    "source_url": {"type": ["string", "null"], "format": "uri"},
+    "description_raw": {"type": ["string", "null"]},
+    "attributes": {
+      "type": "object",
+      "description": "Flexible company- and role-specific fields extracted from each job description.",
+      "additionalProperties": true
+    },
+    "raw_card_text": {"type": "string"},
+    "first_seen_at": {"type": "string", "format": "date-time"},
+    "last_seen_at": {"type": "string", "format": "date-time"}
+  },
+  "additionalProperties": true
+}
