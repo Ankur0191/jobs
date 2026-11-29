@@ -120,15 +120,53 @@ EXTRACTOR_JS = r"""
       /\b(view job|apply now|job details)\b/i.test(title);
     if (!looksLikeJob) continue;
     if (/\b(search jobs|job opportunities|all jobs|audit \/ certification)\b/i.test(title) &&
-        !jobUrlPattern.test(href)) continue;
+        !jobUrlPattern.test(href) && !isSmartRecruitersJob) continue;
     if (seenJobs.has(href)) continue;
     seenJobs.add(href);
+
+    // SGS's SmartRecruiters result card has stable semantic elements:
+    // h4 = title, first p = industry/category, location dl = location.
+    const smartCard = isSmartRecruitersJob
+      ? anchor.closest('[class*="ResultItemSmartRecruiters_a-result-item-smart-recruiters"]')
+      : null;
+    const smartTitle = smartCard
+      ? clean((smartCard.querySelector('h4[class*="headline"]') ||
+               smartCard.querySelector('h4') || {}).innerText || title)
+      : title;
+    const categoryElement = smartCard ? smartCard.querySelector('p') : null;
+    const category = categoryElement
+      ? clean(categoryElement.innerText || categoryElement.textContent)
+      : '';
+    const locationElement = smartCard
+      ? smartCard.querySelector('dl[class*="location"] dd')
+      : null;
+    const location = locationElement
+      ? clean(locationElement.innerText || locationElement.textContent)
+      : '';
+    let employmentType = '';
+    if (smartCard) {
+      const employmentList = Array.from(smartCard.querySelectorAll('dl'))
+        .find((dl) => !String(dl.className || '').toLowerCase().includes('location'));
+      const employmentElement = employmentList ? employmentList.querySelector('dd') : null;
+      employmentType = employmentElement
+        ? clean(employmentElement.innerText || employmentElement.textContent)
+        : '';
+    }
+
+    const parsedJobUrl = new URL(href);
+    const pathParts = parsedJobUrl.pathname.split('/').filter(Boolean);
+    const smartRecruitersId = isSmartRecruitersJob ? (pathParts[pathParts.length - 1] || '') : '';
     const idMatch = href.match(/(?:job|req|requisition|position)[/_-]?([a-z0-9-]{4,})/i);
     jobs.push({
-      title,
+      title: smartTitle,
       url: href,
-      job_id: idMatch ? idMatch[1] : '',
-      card_text: cardText,
+      job_id: (idMatch && idMatch[1]) || smartRecruitersId,
+      category,
+      location,
+      employment_type: employmentType,
+      card_text: smartCard
+        ? clean(smartCard.innerText || smartCard.textContent).slice(0, 3500)
+        : cardText,
       css: cssPath(anchor)
     });
   }
