@@ -122,23 +122,51 @@ RECORDER_INIT = r"""
     send({kind: 'change', at: new Date().toISOString(), target: info(el)});
   }, true);
 
-  let scrollTimer = null;
+  const scrollTimers = new WeakMap();
+  const lastScrollPositions = new WeakMap();
+  const documentScroller = document.scrollingElement || document.documentElement;
+  if (documentScroller) {
+    lastScrollPositions.set(documentScroller, {
+      top: documentScroller.scrollTop || 0,
+      left: documentScroller.scrollLeft || 0
+    });
+  }
+
   document.addEventListener('scroll', (event) => {
-    clearTimeout(scrollTimer);
-    const target = event.target === document ? document.scrollingElement : event.target;
-    scrollTimer = setTimeout(() => {
-      const scrollTarget = target && target.nodeType === 1 ? target : document.scrollingElement;
+    const target = event.target === document
+      ? (document.scrollingElement || document.documentElement)
+      : event.target;
+    if (!target || target.nodeType !== 1) return;
+
+    const oldTimer = scrollTimers.get(target);
+    if (oldTimer) clearTimeout(oldTimer);
+
+    const timer = setTimeout(() => {
+      const currentTop = target.scrollTop || 0;
+      const currentLeft = target.scrollLeft || 0;
+      const previous = lastScrollPositions.get(target) || {top: 0, left: 0};
+      const deltaY = currentTop - previous.top;
+      const deltaX = currentLeft - previous.left;
+
       send({
         kind: 'scroll',
         at: new Date().toISOString(),
         target: {
-          css: scrollTarget === document.scrollingElement ? '' : cssPath(scrollTarget),
-          scroll_top: scrollTarget ? scrollTarget.scrollTop : window.scrollY,
-          scroll_left: scrollTarget ? scrollTarget.scrollLeft : window.scrollX,
-          is_document: scrollTarget === document.scrollingElement
+          css: target === documentScroller ? '' : cssPath(target),
+          scroll_top: currentTop,
+          scroll_left: currentLeft,
+          delta_y: deltaY,
+          delta_x: deltaX,
+          direction_y: deltaY > 0 ? 'down' : (deltaY < 0 ? 'up' : 'none'),
+          direction_x: deltaX > 0 ? 'right' : (deltaX < 0 ? 'left' : 'none'),
+          is_document: target === documentScroller
         }
       });
+
+      lastScrollPositions.set(target, {top: currentTop, left: currentLeft});
+      scrollTimers.delete(target);
     }, 650);
+    scrollTimers.set(target, timer);
   }, true);
 
   const originalPushState = history.pushState;
