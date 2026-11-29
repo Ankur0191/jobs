@@ -40,6 +40,13 @@ def build_parser() -> argparse.ArgumentParser:
     replay.add_argument("--skip-details", action="store_true", help="Only collect listing cards; do not open JDs.")
     replay.add_argument("--slow-mo", type=int, default=0, help="Slow down replay actions by this many milliseconds.")
 
+    report = subparsers.add_parser(
+        "report",
+        help="Summarize repeated job titles and vacancy counts by country/location.",
+    )
+    report.add_argument("--site", required=True, type=_site_key, choices=sorted(SITES))
+    report.add_argument("--out-dir", help="Optional output directory (default: output/<site>/reports).")
+
     subparsers.add_parser("status", help="Show available site playbooks and local collection counts.")
     subparsers.add_parser("list-sites", help="Show supported competitors and starting URLs.")
     return parser
@@ -87,6 +94,12 @@ def main() -> None:
         return
     if args.command == "status":
         command_status()
+        return
+    if args.command == "report":
+        from .reporting import build_workforce_report
+
+        output_dir = Path(args.out_dir).expanduser() if args.out_dir else None
+        build_workforce_report(args.site, out_dir=output_dir)
         return
 
     config = get_site(args.site)
