@@ -105,13 +105,14 @@ output/
   sgs/
     jobs.jsonl
     job_details.jsonl
+    job_observations.jsonl
     snapshots.jsonl
   bureau_veritas/
     ...
 browser-data/             # persistent local profiles; never commit these
 ```
 
-The normalized job record keeps stable common fields and leaves company/JD-specific fields in `attributes`. Original card text and raw description text are retained so extraction rules can improve later.
+The normalized job record keeps stable common fields and leaves company/JD-specific fields in `attributes`. Original card text and raw description text are retained so extraction rules can improve later. `job_observations.jsonl` appends dated sightings across page snapshots and runs; use it to distinguish newly observed, continuing, and no-longer-seen vacancies over time.
 
 ## Data-quality safeguards
 
