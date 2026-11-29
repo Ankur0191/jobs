@@ -12,7 +12,7 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 from playwright.sync_api import sync_playwright
 
 from .extractor import extract_job_detail, extract_page
-from .adapters.sgs import DEPARTMENTS, expand_department_until_exhausted
+from .adapters.sgs import DEPARTMENTS, expand_department_until_exhausted, extract_department_jobs
 from .registry import get_site
 from .storage import SiteStorage, read_json, utc_now, write_json
 
@@ -318,8 +318,20 @@ def replay_site(
         try:
             page.goto(start_url, wait_until="domcontentloaded", timeout=90000)
             page.wait_for_timeout(1300)
-            initial_snapshot = _capture(page, storage, site, company, "replay")
-            _track_categories(initial_snapshot, detected_categories)
+            if site == "sgs":
+                # The global DOM extractor can see card nodes in collapsed
+                # panels. SGS snapshots are therefore saved only per active
+                # department below, using article-scoped card extraction.
+                initial_snapshot = extract_page(page)
+                initial_snapshot["site"] = site
+                initial_snapshot["company"] = company
+                initial_snapshot["recording_mode"] = "replay_initial"
+                initial_snapshot["captured_at"] = utc_now()
+                initial_snapshot["jobs"] = []
+                storage.save_snapshot(initial_snapshot)
+            else:
+                initial_snapshot = _capture(page, storage, site, company, "replay")
+                _track_categories(initial_snapshot, detected_categories)
 
             if site == "sgs":
                 # The learning session contains human scroll positions and
@@ -330,25 +342,31 @@ def replay_site(
                 report["actions_total"] = len(DEPARTMENTS)
                 for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
-                        def save_sgs_checkpoint(phase: str, click_number: int, state: dict) -> None:
-                            # Capture the currently visible jobs immediately after
-                            # opening the accordion and after every successful
-                            # Show more load, before issuing the next click.
-                            checkpoint = _capture(
-                                page,
-                                storage,
-                                site,
-                                company,
-                                f"sgs_{phase}",
-                            )
+                        def save_sgs_checkpoint(
+                            phase: str, click_number: int, state: dict, article: Any
+                        ) -> None:
+                            # Only scrape cards within the department article
+                            # currently being expanded. This avoids accidentally
+                            # assigning cards from collapsed or previous panels.
+                            department_jobs = extract_department_jobs(article, department)
+                            checkpoint = extract_page(page)
+                            checkpoint["site"] = site
+                            checkpoint["company"] = company
+                            checkpoint["recording_mode"] = f"sgs_{phase}"
+                            checkpoint["captured_at"] = utc_now()
+                            checkpoint["department"] = department
+                            checkpoint["jobs"] = department_jobs
+                            storage.save_snapshot(checkpoint)
                             _track_categories(checkpoint, detected_categories)
-                            for job in checkpoint.get("jobs") or []:
+
+                            for job in department_jobs:
+                                job["source_department"] = department
                                 if job.get("url"):
                                     all_jobs[job["url"]] = job
                             print(
                                 f"[SGS] {department} | {phase} #{click_number} | "
-                                f"{len(checkpoint.get('jobs') or [])} visible job cards | "
-                                f"{len(all_jobs)} unique jobs collected"
+                                f"{len(department_jobs)} jobs in this accordion | "
+                                f"{len(all_jobs)} unique jobs across all departments"
                             )
 
                         expansion = expand_department_until_exhausted(
