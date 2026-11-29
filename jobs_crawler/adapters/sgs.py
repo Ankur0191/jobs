@@ -132,38 +132,73 @@ def _visible_show_more(content: Any):
 
 
 def _article_state(article: Any, content: Any) -> dict:
+    """Read counts/classes in one browser round-trip."""
     return article.evaluate(
         """(article) => {
-          const clean = (v) => (v || '').replace(/\\s+/g, ' ').trim();
           const content = article.querySelector(
             '[class*="AccordionItemComponent_accordion-item__content"]'
           );
-          const cards = content ? Array.from(content.querySelectorAll(
+          const cards = content ? content.querySelectorAll(
             '[class*="ResultItemSmartRecruiters_a-result-item-smart-recruiters"]'
-          )) : [];
-          const visibleCards = cards.filter((card) => {
-            const rect = card.getBoundingClientRect();
-            const style = window.getComputedStyle(card);
-            return rect.width > 0 && rect.height > 0 &&
-              style.display !== 'none' && style.visibility !== 'hidden';
-          });
-          const buttons = content ? Array.from(content.querySelectorAll(
+          ) : [];
+          const buttons = content ? content.querySelectorAll(
             'button[aria-label="Show more"]'
-          )).filter((button) => {
-            const rect = button.getBoundingClientRect();
-            return rect.width > 0 && rect.height > 0;
-          }) : [];
+          ) : [];
           return {
             articleActive: (article.className || '').includes('--is-active'),
             contentActive: !!content && (content.className || '').includes('--is-active'),
             contentVisible: !!content && getComputedStyle(content).display !== 'none',
-            cardCount: visibleCards.length,
+            cardCount: cards.length,
             totalCardNodes: cards.length,
-            showMoreCount: buttons.length,
-            textLength: content ? clean(content.innerText || content.textContent).length : 0,
-            scrollHeight: content ? content.scrollHeight : 0
+            showMoreCount: buttons.length
           };
         }"""
+    )
+
+
+def _wait_for_new_cards(article: Any, before_count: int, timeout_ms: int = 12000) -> dict:
+    """Wait on DOM mutations instead of polling the whole accordion from Python."""
+    return article.evaluate(
+        """(article, args) => new Promise((resolve) => {
+          const content = article.querySelector(
+            '[class*="AccordionItemComponent_accordion-item__content"]'
+          );
+          if (!content) {
+            resolve({cardCount: 0, totalCardNodes: 0, showMoreCount: 0});
+            return;
+          }
+          let finished = false;
+          let observer = null;
+          const read = () => {
+            const cards = content.querySelectorAll(
+              '[class*="ResultItemSmartRecruiters_a-result-item-smart-recruiters"]'
+            );
+            const buttons = content.querySelectorAll('button[aria-label="Show more"]');
+            return {
+              cardCount: cards.length,
+              totalCardNodes: cards.length,
+              showMoreCount: buttons.length
+            };
+          };
+          const finish = (result) => {
+            if (finished) return;
+            finished = true;
+            if (observer) observer.disconnect();
+            clearTimeout(timer);
+            resolve(result);
+          };
+          const check = () => {
+            const state = read();
+            if (state.cardCount > args.beforeCount || state.showMoreCount === 0) {
+              finish(state);
+            }
+          };
+          const timer = setTimeout(() => finish(read()), args.timeoutMs);
+          observer = new MutationObserver(check);
+          observer.observe(content, {childList: true, subtree: true, attributes: true});
+          check();
+        })""",
+        {"beforeCount": before_count, "timeoutMs": timeout_ms},
     )
 
 
@@ -195,66 +230,59 @@ def _click_accordion(page: Any, article: Any, toggle: Any, content: Any) -> None
         )
 
 
-def extract_department_jobs(article: Any, department: str) -> list[dict]:
-    """Extract only the visible SmartRecruiters cards inside this department."""
-    content = article.locator(CONTENT_SELECTOR).first
-    cards = content.locator(JOB_CARD_SELECTOR)
-    rows: list[dict] = []
+def extract_department_jobs(
+    article: Any,
+    department: str,
+    start_index: int = 0,
+) -> list[dict]:
+    """Extract only newly added cards using one browser-side DOM evaluation.
 
-    for index in range(cards.count()):
-        card = cards.nth(index)
-        try:
-            if not card.is_visible():
-                continue
+    start_index is the number of cards already loaded before the latest Show
+    more click. This avoids rescanning and re-requesting every previous card.
+    """
+    return article.evaluate(
+        """(article, args) => {
+          const clean = (value) => (value || '').replace(/\\s+/g, ' ').trim();
+          const content = article.querySelector(
+            '[class*="AccordionItemComponent_accordion-item__content"]'
+          );
+          if (!content) return [];
 
-            title_node = card.locator("h4").first
-            link = card.locator('a[href*="jobs.smartrecruiters.com/SGS/"]').first
-            category_node = card.locator("p").first
-            location_node = card.locator('dl[class*="__location"] dd').first
-            metadata_lists = card.locator("dl")
+          const cards = Array.from(content.querySelectorAll(
+            '[class*="ResultItemSmartRecruiters_a-result-item-smart-recruiters"]'
+          )).slice(args.startIndex);
 
-            title = _clean(title_node.inner_text(timeout=2500)) if title_node.count() else ""
-            job_url = link.get_attribute("href") if link.count() else ""
-            category = _clean(category_node.inner_text(timeout=2500)) if category_node.count() else ""
-            location = _clean(location_node.inner_text(timeout=2500)) if location_node.count() else ""
+          return cards.map((card) => {
+            const titleNode = card.querySelector('h4');
+            const link = card.querySelector('a[href*="jobs.smartrecruiters.com/SGS/"]');
+            const categoryNode = card.querySelector('p');
+            const locationNode = card.querySelector('dl[class*="__location"] dd');
+            const metadataLists = Array.from(card.querySelectorAll('dl'));
+            const employmentList = metadataLists.find((dl) =>
+              !String(dl.className || '').toLowerCase().includes('location')
+            );
+            const employmentNode = employmentList
+              ? employmentList.querySelector('dd')
+              : null;
+            const title = clean(titleNode ? titleNode.innerText : '');
+            const url = link ? link.href : '';
+            if (!title || !url) return null;
 
-            employment_type = ""
-            for metadata_index in range(metadata_lists.count()):
-                dl = metadata_lists.nth(metadata_index)
-                classes = dl.get_attribute("class") or ""
-                if "__location" in classes or "location" in classes.lower():
-                    continue
-                dd = dl.locator("dd").first
-                if dd.count():
-                    employment_type = _clean(dd.inner_text(timeout=1500))
-                    if employment_type:
-                        break
-
-            if not title or not job_url:
-                continue
-
-            path_parts = [part for part in urlparse(job_url).path.split("/") if part]
-            job_id = path_parts[-1] if path_parts else None
-
-            try:
-                card_text = _clean(card.inner_text(timeout=1500))
-            except Exception:
-                card_text = ""
-
-            rows.append({
-                "title": title,
-                "url": job_url,
-                "job_id": job_id,
-                "category": category or None,
-                "department": department,
-                "location": location or None,
-                "employment_type": employment_type or None,
-                "card_text": card_text[:3500],
-            })
-        except Exception:
-            continue
-
-    return rows
+            const pathParts = new URL(url).pathname.split('/').filter(Boolean);
+            return {
+              title,
+              url,
+              job_id: pathParts[pathParts.length - 1] || null,
+              category: clean(categoryNode ? categoryNode.innerText : '') || null,
+              department: args.department,
+              location: clean(locationNode ? locationNode.innerText : '') || null,
+              employment_type: clean(employmentNode ? employmentNode.innerText : '') || null,
+              card_text: clean(card.innerText || card.textContent).slice(0, 3500)
+            };
+          }).filter(Boolean);
+        }""",
+        {"department": department, "startIndex": max(0, int(start_index))},
+    )
 
 
 def _notify_progress(
@@ -281,7 +309,7 @@ def expand_department_until_exhausted(
     page: Any,
     department: str,
     max_clicks: int = 300,
-    on_progress: Callable[[str, int, dict, Any], Any] | None = None,
+    on_progress: Callable[[str, int, dict, Any, int], Any] | None = None,
 ) -> dict:
     """Expand one department, scrape at every checkpoint, then stop at exhaustion."""
     article, toggle, content = find_department_article(page, department)
@@ -297,7 +325,7 @@ def expand_department_until_exhausted(
             f"Accordion '{department}' did not acquire the expected active classes: {initial_state}"
         )
 
-    _notify_progress(on_progress, "accordion_opened", 0, initial_state, article)
+    _notify_progress(on_progress, "accordion_opened", 0, initial_state, article, 0)
 
     clicked = 0
     no_growth_attempts = 0
@@ -315,31 +343,25 @@ def expand_department_until_exhausted(
             _click_show_more(page, button)
             clicked += 1
 
-            deadline = time.monotonic() + 20
-            after = before
-            while time.monotonic() < deadline:
-                page.wait_for_timeout(300)
-                after = _article_state(article, content)
-                if (
-                    after["cardCount"] > before["cardCount"]
-                    or after["totalCardNodes"] > before["totalCardNodes"]
-                ):
-                    page.wait_for_timeout(350)
-                    after = _article_state(article, content)
-                    break
-
-                # If the control has disappeared and there are no new cards,
-                # let the following iteration stop cleanly.
-                if after["showMoreCount"] == 0:
-                    break
-
-            grew = (
-                after["cardCount"] > before["cardCount"]
-                or after["totalCardNodes"] > before["totalCardNodes"]
+            # MutationObserver waits until additional cards appear; no repeated
+            # Python-to-browser polling is needed.
+            after = _wait_for_new_cards(
+                article,
+                before["totalCardNodes"],
+                timeout_ms=12000,
             )
+
+            grew = after["totalCardNodes"] > before["totalCardNodes"]
             if grew:
                 no_growth_attempts = 0
-                _notify_progress(on_progress, "show_more_loaded", clicked, after, article)
+                _notify_progress(
+                    on_progress,
+                    "show_more_loaded",
+                    clicked,
+                    after,
+                    article,
+                    before["totalCardNodes"],
+                )
             else:
                 no_growth_attempts += 1
                 errors.append(
