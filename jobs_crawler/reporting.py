@@ -225,7 +225,10 @@ def build_workforce_report(
         return result
 
     department_summary = dimension_summary(by_department, "department")
-    category_summary = dimension_summary(by_category, "category")
+    category_summary = dimension_summary(
+        {name: rows for name, rows in by_category.items() if name != "Unclassified"},
+        "category",
+    )
 
     # Count repeated crawler sightings separately from current vacancy counts.
     observations_by_key: dict[str, list[dict]] = defaultdict(list)
@@ -303,6 +306,7 @@ def build_workforce_report(
         "locations": len(location_summary),
         "departments": len(department_summary),
         "categories": len(category_summary),
+        "unclassified_category_requisitions": len(by_category.get("Unclassified", [])),
         "observation_log_rows": len(observation_rows),
         "unique_jobs_in_observation_log": len(observations_by_key),
         "extra_repeated_observation_rows": repeated_observation_rows,
@@ -352,7 +356,8 @@ def build_workforce_report(
         f"- Countries: **{len(country_summary):,}**",
         f"- Locations: **{len(location_summary):,}**",
         f"- Department groups: **{len(department_summary):,}**",
-        f"- Category groups: **{len(category_summary):,}**",
+        f"- Job categories: **{len(category_summary):,}**",
+        f"- Listings without a category: **{len(by_category.get('Unclassified', [])):,}**",
         "",
         "## Most frequently advertised job titles",
         "",
