@@ -266,6 +266,9 @@ def build_workforce_report(
     repeated_observed_jobs = sum(
         1 for row in observation_frequency if row["times_seen_in_observation_log"] > 1
     )
+    observation_frequency_distribution = Counter(
+        row["times_seen_in_observation_log"] for row in observation_frequency
+    )
 
     out = (out_dir or (source_dir / "reports")).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -311,6 +314,10 @@ def build_workforce_report(
         "unique_jobs_in_observation_log": len(observations_by_key),
         "extra_repeated_observation_rows": repeated_observation_rows,
         "jobs_seen_more_than_once_in_observation_log": repeated_observed_jobs,
+        "observation_frequency_distribution": {
+            str(count): number_of_jobs
+            for count, number_of_jobs in sorted(observation_frequency_distribution.items())
+        },
         "malformed_job_lines": malformed_jobs,
         "malformed_observation_lines": malformed_observations,
     }
