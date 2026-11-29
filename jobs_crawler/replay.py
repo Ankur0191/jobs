@@ -439,39 +439,48 @@ def replay_site(
                     except Exception as exc:
                         report["warnings"].append(f"Could not restore listing URL: {str(exc)[:200]}")
 
-            # Walk pagination from the resulting filtered listing. The category
-            # selections demonstrated by the user remain in effect.
-            for page_index in range(max(1, int(max_pages))):
-                current_url = page.url
-                if current_url in visited_pages:
-                    report["warnings"].append("Pagination stopped because a page URL repeated.")
-                    break
-                visited_pages.add(current_url)
-                snapshot = _capture(page, storage, site, company, "listing_crawl")
-                _track_categories(snapshot, detected_categories)
+            if site == "sgs":
+                # SGS uses per-department progressive loading ("Show more"),
+                # not numbered result pagination. All job cards have already
+                # been collected from each accordion checkpoint.
                 report["listing_pages"].append({
-                    "url": current_url,
-                    "jobs_on_page": len(snapshot.get("jobs") or []),
-                    "categories_on_page": len(snapshot.get("categories") or []),
+                    "url": page.url,
+                    "jobs_on_page": len(all_jobs),
+                    "collection_mode": "six_department_accordions_with_show_more",
                 })
-                for job in snapshot.get("jobs") or []:
-                    if job.get("url"):
-                        all_jobs[job["url"]] = job
+            else:
+                # Other career portals may use numbered pagination.
+                for page_index in range(max(1, int(max_pages))):
+                    current_url = page.url
+                    if current_url in visited_pages:
+                        report["warnings"].append("Pagination stopped because a page URL repeated.")
+                        break
+                    visited_pages.add(current_url)
+                    snapshot = _capture(page, storage, site, company, "listing_crawl")
+                    _track_categories(snapshot, detected_categories)
+                    report["listing_pages"].append({
+                        "url": current_url,
+                        "jobs_on_page": len(snapshot.get("jobs") or []),
+                        "categories_on_page": len(snapshot.get("categories") or []),
+                    })
+                    for job in snapshot.get("jobs") or []:
+                        if job.get("url"):
+                            all_jobs[job["url"]] = job
 
-                next_url = _next_page_url(snapshot, current_url)
-                if not next_url:
-                    break
-                if not _same_company_domain(next_url, start_url, site):
-                    report["warnings"].append("Pagination link left the company's approved domain; stopped.")
-                    break
-                try:
-                    page.goto(next_url, wait_until="domcontentloaded", timeout=60000)
-                    page.wait_for_timeout(1000)
-                except Exception as exc:
-                    report["warnings"].append(f"Pagination navigation failed: {str(exc)[:250]}")
-                    break
-                if page_index == max_pages - 1:
-                    report["warnings"].append(f"Reached max_pages limit ({max_pages}).")
+                    next_url = _next_page_url(snapshot, current_url)
+                    if not next_url:
+                        break
+                    if not _same_company_domain(next_url, start_url, site):
+                        report["warnings"].append("Pagination link left the company's approved domain; stopped.")
+                        break
+                    try:
+                        page.goto(next_url, wait_until="domcontentloaded", timeout=60000)
+                        page.wait_for_timeout(1000)
+                    except Exception as exc:
+                        report["warnings"].append(f"Pagination navigation failed: {str(exc)[:250]}")
+                        break
+                    if page_index == max_pages - 1:
+                        report["warnings"].append(f"Reached max_pages limit ({max_pages}).")
 
             report["jobs_discovered"] = len(all_jobs)
             storage.save_jobs(list(all_jobs.values()), page.url)
