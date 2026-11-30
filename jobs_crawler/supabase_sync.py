@@ -601,6 +601,7 @@ def _existing_observation_keys(client: SupabaseRest, competitor_id: str) -> set[
         "hiring_job_observations?competitor_id=eq." + _q(competitor_id)
         + "&source_type=eq." + SOURCE_TYPE
         + "&select=external_job_id,observed_at,raw_data"
+        + "&order=id.asc"
     )
     offset = 0
     while True:
