@@ -158,56 +158,56 @@ Vacancy totals are deduplicated by job URL/job ID. Repeated titles with differen
 
 ## Supabase workforce sync
 
-The crawler uploads each competitor into the matching row in TICRivalmap's \`public.competitors\` registry. It uses the existing hiring model:
+The crawler uploads each competitor into the matching row in TICRivalmap's `public.competitors` registry. It uses the existing hiring model:
 
-- \`hiring_jobs\`: one current row per vacancy, keyed by competitor + source + external job ID.
-- \`hiring_job_snapshots\`: one row per vacancy per crawler run, with new/changed/unchanged classification.
-- \`hiring_job_observations\`: append-only dated sightings, including repeated observations.
-- \`hiring_targets\`, \`hiring_runs\`, and \`hiring_run_targets\`: configured source and run history.
+- `hiring_jobs`: one current row per vacancy, keyed by competitor + source + external job ID.
+- `hiring_job_snapshots`: one row per vacancy per crawler run, with new/changed/unchanged classification.
+- `hiring_job_observations`: append-only dated sightings, including repeated observations.
+- `hiring_targets`, `hiring_runs`, and `hiring_run_targets`: configured source and run history.
 
 ### Configure credentials once
 
-Copy \`.env.example\` to \`.env\` and add the TICRivalmap **server-side service-role/secret key**. Do not use a publishable/anon key for uploads and never commit \`.env\`.
+Copy `.env.example` to `.env` and add the TICRivalmap **server-side service-role/secret key**. Do not use a publishable/anon key for uploads and never commit `.env`.
 
-\`\`\`powershell
+```powershell
 Copy-Item .env.example .env
 notepad .env
-\`\`\`
+```
 
 ### Commands
 
 The first time on a machine, learn the competitor's listing flow in headed Chromium:
 
-\`\`\`powershell
+```powershell
 python -m jobs_crawler learn --site sgs
 python -m jobs_crawler learn --site bureau_veritas
-\`\`\`
+```
 
 Then run a full replay and Supabase sync with one command:
 
-\`\`\`powershell
+```powershell
 python -m jobs_crawler run sgs
 python -m jobs_crawler run bureau-veritas
 python -m jobs_crawler run dekra
 python -m jobs_crawler run tuv-sud
 python -m jobs_crawler run dnv
-\`\`\`
+```
 
-Use the explicit sync command when the crawl has already run and the local \`output/<site>/jobs.jsonl\` files exist:
+Use the explicit sync command when the crawl has already run and the local `output/<site>/jobs.jsonl` files exist:
 
-\`\`\`powershell
+```powershell
 python -m jobs_crawler sync sgs
 python -m jobs_crawler sync bureau-veritas
-\`\`\`
+```
 
 Useful checks:
 
-\`\`\`powershell
+```powershell
 python -m jobs_crawler list-sites
 python -m jobs_crawler status
-\`\`\`
+```
 
-\`run\` requires a saved playbook for that competitor. For a new portal, use \`learn --site <competitor>\` first, inspect the saved recording, and validate it with \`replay --site <competitor> --headed\` before using headless \`run\`. Competitor aliases such as \`bureau-veritas\`, \`Bureau Veritas\`, and \`bureau_veritas\` resolve to the same registered site key.
+`run` requires a saved playbook for that competitor. For a new portal, use `learn --site <competitor>` first, inspect the saved recording, and validate it with `replay --site <competitor> --headed` before using headless `run`. Competitor aliases such as `bureau-veritas`, `Bureau Veritas`, and `bureau_veritas` resolve to the same registered site key.
 
-The Supabase sync is idempotent for current jobs and observation rows. Re-running it updates current vacancy metadata, creates a new run snapshot, and inserts only observations not already present in Supabase. Uploads are tagged \`source_type=career_site\`; they do not overwrite LinkedIn-sourced records.
+The Supabase sync is idempotent for current jobs and observation rows. Re-running it updates current vacancy metadata, creates a new run snapshot, and inserts only observations not already present in Supabase. Uploads are tagged `source_type=career_site`; they do not overwrite LinkedIn-sourced records.
 
