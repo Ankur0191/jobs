@@ -11,7 +11,7 @@ SGS_URL = (
     "%7CSales%2C%20Customer%20Support%7CShared%20Services%20Center&page=1"
 )
 
-BUREAU_VERITAS_URL = "https://jobs.bureauveritas.com/gb/en/c/audit-certification-jobs"
+BUREAU_VERITAS_URL = "https://jobs.bureauveritas.com/gb/en"
 DEKRA_URL = (
     "https://careers.dekra.com/search/?searchby=distance&createNewAlert=false&q="
     "&geolocation=&d=10&lat=&lon=&optionsFacetsDD_country="
