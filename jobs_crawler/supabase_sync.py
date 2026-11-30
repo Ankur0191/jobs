@@ -419,6 +419,36 @@ def _make_snapshot(
     }
 
 
+def _observation_key(line_number: int, external_id: str, observed_at: Any) -> tuple[int, str, str]:
+    return (line_number, external_id, _parse_time(observed_at) or "")
+
+
+def _existing_observation_keys(client: SupabaseRest, competitor_id: str) -> set[tuple[int, str, str]]:
+    """Read previously uploaded sightings so syncing the same JSONL is idempotent."""
+    keys: set[tuple[int, str, str]] = set()
+    resource = (
+        "hiring_job_observations?competitor_id=eq." + _q(competitor_id)
+        + "&source_type=eq." + SOURCE_TYPE
+        + "&select=external_job_id,observed_at,raw_data"
+    )
+    offset = 0
+    while True:
+        page = client.request("GET", resource, range_header=f"{offset}-{offset + 999}") or []
+        for row in page:
+            raw = row.get("raw_data") or {}
+            try:
+                line_number = int(raw.get("source_line"))
+            except (TypeError, ValueError):
+                continue
+            external_id = str(row.get("external_job_id") or "")
+            if external_id:
+                keys.add(_observation_key(line_number, external_id, row.get("observed_at")))
+        if len(page) < 1000:
+            break
+        offset += 1000
+    return keys
+
+
 def _make_observation(
     row: dict,
     line_number: int,
@@ -597,13 +627,19 @@ def sync_site(site: str, root: Path | None = None) -> dict:
                 "run_target_id,job_id",
             )
 
-        observation_payloads = [
-            _make_observation(
-                row, index, site_key, run_id, run_target_id,
-                target_id, competitor, config, now,
+        existing_observations = _existing_observation_keys(client, competitor["id"])
+        observation_payloads = []
+        for index, row in enumerate(observations, start=1):
+            external_id = _job_identity(row)
+            observed_at = _parse_time(row.get("observed_at"), now) or now
+            if _observation_key(index, external_id, observed_at) in existing_observations:
+                continue
+            observation_payloads.append(
+                _make_observation(
+                    row, index, site_key, run_id, run_target_id,
+                    target_id, competitor, config, now,
+                )
             )
-            for index, row in enumerate(observations, start=1)
-        ]
         for batch in _chunks(observation_payloads, OBSERVATION_BATCH_SIZE):
             client.upsert_batch(
                 "hiring_job_observations",
