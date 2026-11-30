@@ -806,7 +806,7 @@ def sync_site(site: str, root: Path | None = None) -> dict:
         career_offset = 0
         career_resource = (
             "career_jobs?career_source_id=eq." + _q(career_source["id"])
-            + "&select=external_job_id,content_hash"
+            + "&select=external_job_id,content_hash,last_changed_at"
             + "&order=external_job_id.asc"
         )
         while True:
@@ -838,6 +838,7 @@ def sync_site(site: str, root: Path | None = None) -> dict:
                 payload["last_changed_at"] = now
             else:
                 change = "unchanged"
+                payload["last_changed_at"] = previous.get("last_changed_at")
             career_changes[external_id] = change
             career_payloads.append(payload)
 
