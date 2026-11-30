@@ -428,7 +428,7 @@ def _make_career_job(
         "crawl_site_key": site_key,
     }
     return {
-        "id": _stable_uuid("career-job", f"{site_key}:{external_id}"),
+        "id": str(uuid.UUID(hashlib.md5(f"rivalmap-career-job:{site_key}:{external_id}".encode("utf-8")).hexdigest())),
         "career_source_id": career_source["id"],
         "organization_id": competitor["organization_id"],
         "company_table": "competitors",
@@ -690,6 +690,7 @@ def sync_site(site: str, root: Path | None = None) -> dict:
     competitor = _get_competitor(client, config)
     target = _get_or_create_target(client, config, competitor, len(jobs))
     target_id = target["id"]
+    career_source = _get_or_create_career_source(client, config, competitor)
 
     now = _iso()
     run_id = f"hir_career_{site_key}_{_now().strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:8]}"
@@ -727,6 +728,31 @@ def sync_site(site: str, root: Path | None = None) -> dict:
         "unchanged_jobs_count": 0,
         "scrape_attempted": True,
         "metadata": {"sync_mode": "local_jsonl", "source_type": SOURCE_TYPE},
+    })
+
+    career_run_id = f"career_{site_key}_{_now().strftime('%Y%m%dT%H%M%S')}_{uuid.uuid4().hex[:8]}"
+    client.insert_one("career_runs", {
+        "run_id": career_run_id,
+        "database_key": "tic",
+        "status": "running",
+        "started_at": now,
+        "total_companies": 1,
+        "completed_companies": 0,
+        "successful_companies": 0,
+        "failed_companies": 0,
+        "sources_discovered": 1,
+        "jobs_found": 0,
+        "new_jobs": 0,
+        "changed_jobs": 0,
+        "closed_jobs": 0,
+        "metadata": {
+            "site_key": site_key,
+            "company_name": competitor["name"],
+            "career_source_id": career_source["id"],
+            "source_type": _career_source_type(config),
+            "source_portal": config.get("portal"),
+            "sync_mode": "local_jsonl",
+        },
     })
 
     try:
@@ -774,6 +800,63 @@ def sync_site(site: str, root: Path | None = None) -> dict:
                 batch,
                 "competitor_id,source_type,external_job_id",
             )
+
+        # UI-facing Hiring dashboard: career_sources + career_jobs.
+        career_existing: dict[str, dict] = {}
+        career_offset = 0
+        career_resource = (
+            "career_jobs?career_source_id=eq." + _q(career_source["id"])
+            + "&select=external_job_id,content_hash"
+            + "&order=external_job_id.asc"
+        )
+        while True:
+            page = client.request(
+                "GET", career_resource,
+                range_header=f"{career_offset}-{career_offset + 999}",
+            ) or []
+            for row in page:
+                if row.get("external_job_id"):
+                    career_existing[str(row["external_job_id"])] = row
+            if len(page) < 1000:
+                break
+            career_offset += 1000
+
+        career_payloads = []
+        career_changes: dict[str, str] = {}
+        for row in jobs:
+            external_id = _job_identity(row)
+            url = str(row.get("job_url") or row.get("url") or "").strip()
+            detail = details_by_url.get(url, {})
+            payload = _make_career_job(
+                row, detail, site_key, config, competitor, career_source, now
+            )
+            previous = career_existing.get(external_id)
+            if previous is None:
+                change = "new"
+            elif previous.get("content_hash") != payload.get("content_hash"):
+                change = "changed"
+                payload["last_changed_at"] = now
+            else:
+                change = "unchanged"
+            career_changes[external_id] = change
+            career_payloads.append(payload)
+
+        for batch in _chunks(career_payloads, JOB_BATCH_SIZE):
+            client.upsert_batch(
+                "career_jobs",
+                batch,
+                "career_source_id,external_job_id",
+            )
+
+        career_snapshot_payloads = [
+            _make_career_snapshot(
+                payload, career_run_id, career_changes[payload["external_job_id"]], now
+            )
+            for payload in career_payloads
+            if career_changes[payload["external_job_id"]] in ("new", "changed")
+        ]
+        for batch in _chunks(career_snapshot_payloads, SNAPSHOT_BATCH_SIZE):
+            client.insert_ignore_batch("career_job_snapshots", batch)
 
         snapshot_payloads = [
             _make_snapshot(
@@ -861,6 +944,37 @@ def sync_site(site: str, root: Path | None = None) -> dict:
                 "updated_at": finished,
             },
         )
+
+        career_new = sum(1 for value in career_changes.values() if value == "new")
+        career_changed = sum(1 for value in career_changes.values() if value == "changed")
+        career_unchanged = sum(1 for value in career_changes.values() if value == "unchanged")
+        client.patch(
+            "career_runs?run_id=eq." + _q(career_run_id),
+            {
+                "status": "completed",
+                "finished_at": finished,
+                "completed_companies": 1,
+                "successful_companies": 1,
+                "failed_companies": 0,
+                "sources_discovered": 1,
+                "jobs_found": len(career_payloads),
+                "new_jobs": career_new,
+                "changed_jobs": career_changed,
+                "closed_jobs": 0,
+            },
+        )
+        client.patch(
+            "career_sources?id=eq." + _q(career_source["id"]),
+            {
+                "status": "active",
+                "last_checked_at": finished,
+                "last_successful_crawl_at": finished,
+                "next_refresh_at": _iso(_now() + timedelta(hours=24)),
+                "last_job_count": len(career_payloads),
+                "last_error_message": None,
+                "updated_at": finished,
+            },
+        )
     except Exception as exc:
         finished = _iso()
         message = str(exc)[:1500]
@@ -877,6 +991,14 @@ def sync_site(site: str, root: Path | None = None) -> dict:
                 "hiring_targets?id=eq." + _q(target_id),
                 {"last_attempt_at": now, "last_status": "partial", "last_error_message": message},
             )
+            client.patch(
+                "career_runs?run_id=eq." + _q(career_run_id),
+                {"status": "partial", "finished_at": finished, "error_message": message},
+            )
+            client.patch(
+                "career_sources?id=eq." + _q(career_source["id"]),
+                {"status": "failed", "last_error_message": message, "last_checked_at": finished},
+            )
         except Exception:
             pass
         raise
@@ -891,6 +1013,13 @@ def sync_site(site: str, root: Path | None = None) -> dict:
         "changed_jobs": changed_count,
         "unchanged_jobs": unchanged_count,
         "observation_rows_synced": len(observation_payloads),
+        "ui_career_jobs_upserted": len(career_payloads),
+        "ui_career_snapshots_written": len(career_snapshot_payloads),
+        "ui_career_new": career_new,
+        "ui_career_changed": career_changed,
+        "ui_career_unchanged": career_unchanged,
+        "career_source_id": career_source["id"],
+        "career_run_id": career_run_id,
         "supabase_project": client.base_url.rsplit("/rest/v1/", 1)[0],
     }
     print("Workforce data synced successfully.")
