@@ -77,7 +77,9 @@ def _stable_uuid(namespace: str, key: str) -> str:
 
 
 def _job_id(site_key: str, external_id: str) -> str:
-    return _stable_uuid("job", f"{site_key}:{SOURCE_TYPE}:{external_id}")
+    # Must match the stable ID scheme used by the original SGS backfill.
+    digest = hashlib.md5(f"rivalmap-workforce-job:{site_key}:{external_id}".encode("utf-8")).hexdigest()
+    return str(uuid.UUID(digest))
 
 
 def _job_identity(row: dict) -> str:
