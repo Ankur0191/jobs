@@ -103,16 +103,19 @@ def _location_parts(location: Any) -> tuple[str | None, str | None]:
 
 
 def _content_hash(row: dict) -> str:
-    fields = {
-        "title": row.get("title"),
-        "category": row.get("category"),
-        "department": row.get("department") or row.get("source_department"),
-        "location": row.get("location"),
-        "employment_type": row.get("employment_type"),
-        "description": row.get("description_raw") or row.get("description"),
-    }
-    raw = json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    # Match the MD5 concat_ws fingerprint used by the initial SGS backfills.
+    fields = [
+        row.get("title"),
+        row.get("category"),
+        row.get("department") or row.get("source_department"),
+        row.get("location"),
+        row.get("employment_type"),
+    ]
+    description = row.get("description_raw") or row.get("description")
+    if description:
+        fields.append(description)
+    value = "|".join(str(item) for item in fields if item is not None)
+    return hashlib.md5(value.encode("utf-8")).hexdigest()
 
 
 def _chunks(rows: list[dict], size: int) -> Iterable[list[dict]]:
@@ -255,7 +258,7 @@ def _q(value: str) -> str:
 def _get_competitor(client: SupabaseRest, config: dict) -> dict:
     rows = client.get(
         "competitors?slug=eq." + _q(config["db_slug"])
-        + "&select=id,name,slug,organization_id&limit=1"
+        + "&select=id,name,slug,organization_id,domain,website,careers_url&limit=1"
     )
     if not rows:
         raise RuntimeError(
@@ -310,6 +313,169 @@ def _get_or_create_target(
             "scope": "global_official_career_site",
         },
     })
+
+
+def _career_source_type(config: dict) -> str:
+    source_portal = str(config.get("portal") or "").lower()
+    allowed = {"homepage", "website", "greenhouse", "lever", "ashby", "smartrecruiters"}
+    return source_portal if source_portal in allowed else "website"
+
+
+def _get_or_create_career_source(
+    client: SupabaseRest,
+    config: dict,
+    competitor: dict,
+) -> dict:
+    source_type = _career_source_type(config)
+    source_url = config["start_url"]
+    rows = client.get(
+        "career_sources?organization_id=eq." + _q(competitor["organization_id"])
+        + "&company_domain=eq." + _q(competitor["domain"])
+        + "&source_type=eq." + _q(source_type)
+        + "&source_url=eq." + _q(source_url)
+        + "&select=id&limit=1"
+    )
+    metadata = {
+        "site_key": config["key"],
+        "adapter": config.get("adapter"),
+        "source_portal": config.get("portal"),
+        "scope": "global_official_career_site",
+    }
+    if rows:
+        source = rows[0]
+        client.patch(
+            "career_sources?id=eq." + _q(source["id"]),
+            {
+                "status": "active",
+                "last_checked_at": _iso(),
+                "next_refresh_at": _iso(_now() + timedelta(hours=24)),
+                "metadata": metadata,
+                "updated_at": _iso(),
+            },
+        )
+        return source
+
+    company_refs = [{"table": "competitors", "id": competitor["id"]}]
+    return client.insert_one("career_sources", {
+        "organization_id": competitor["organization_id"],
+        "company_table": "competitors",
+        "company_id": competitor["id"],
+        "company_refs": company_refs,
+        "company_name": competitor["name"],
+        "company_domain": competitor["domain"],
+        "homepage_url": competitor.get("website") or ("https://" + competitor["domain"]),
+        "source_type": source_type,
+        "source_url": source_url,
+        "discovery_url": source_url,
+        "status": "active",
+        "next_refresh_at": _iso(_now() + timedelta(hours=24)),
+        "metadata": metadata,
+    })
+
+
+def _career_content_hash(row: dict, description: str | None = None) -> str:
+    fields = [
+        row.get("title"),
+        row.get("category"),
+        row.get("department") or row.get("source_department"),
+        row.get("location"),
+        row.get("employment_type"),
+    ]
+    if description:
+        fields.append(description)
+    value = "|".join(str(item) for item in fields if item is not None)
+    return hashlib.md5(value.encode("utf-8")).hexdigest()
+
+
+def _make_career_job(
+    row: dict,
+    detail: dict,
+    site_key: str,
+    config: dict,
+    competitor: dict,
+    career_source: dict,
+    now: str,
+) -> dict:
+    external_id = _job_identity(row)
+    url = str(row.get("job_url") or row.get("url") or "").strip()
+    if not url:
+        raise ValueError(f"Job {external_id} has no URL.")
+    department = row.get("department") or row.get("source_department")
+    category = row.get("category")
+    location = row.get("location")
+    city, country = _location_parts(location)
+    description = (
+        detail.get("description_raw")
+        or detail.get("description_text")
+        or detail.get("body_text")
+        or row.get("description_raw")
+        or row.get("description")
+    )
+    raw_data = {
+        "source_portal": config.get("portal"),
+        "source_url": row.get("source_url") or config["start_url"],
+        "category": category,
+        "department": department,
+        "business_unit": row.get("business_unit"),
+        "city": city,
+        "country": country,
+        "attributes": row.get("attributes") or {},
+        "raw_card_text": row.get("raw_card_text") or row.get("card_text"),
+        "detail_headings": detail.get("headings") or [],
+        "detail_metadata": detail.get("metadata") or {},
+        "posted_date": row.get("posted_date"),
+        "closing_date": row.get("closing_date"),
+        "crawl_site_key": site_key,
+    }
+    return {
+        "id": _stable_uuid("career-job", f"{site_key}:{external_id}"),
+        "career_source_id": career_source["id"],
+        "organization_id": competitor["organization_id"],
+        "company_table": "competitors",
+        "company_id": competitor["id"],
+        "company_refs": [{"table": "competitors", "id": competitor["id"]}],
+        "company_name": competitor["name"],
+        "company_domain": competitor["domain"],
+        "source_type": _career_source_type(config),
+        "external_job_id": external_id,
+        "title": str(row.get("title") or "").strip(),
+        "canonical_url": url,
+        "description": description,
+        "location": location,
+        "posted_at": _parse_time(row.get("posted_date")),
+        "employment_type": row.get("employment_type"),
+        "work_arrangement": row.get("work_arrangement"),
+        "department": department,
+        "seniority": row.get("seniority"),
+        "first_seen_at": _parse_time(row.get("first_seen_at"), now),
+        "last_seen_at": _parse_time(row.get("last_seen_at"), now),
+        "last_changed_at": None,
+        "is_active": True,
+        "content_hash": _career_content_hash(row, description),
+        "raw_data": raw_data,
+    }
+
+
+def _make_career_snapshot(job: dict, run_id: str, change_type: str, now: str) -> dict:
+    snapshot = {
+        key: job.get(key)
+        for key in (
+            "title", "canonical_url", "description", "location", "posted_at",
+            "employment_type", "work_arrangement", "department", "seniority",
+            "content_hash", "raw_data",
+        )
+    }
+    return {
+        "id": _stable_uuid("career-snapshot", f"{run_id}:{job['external_job_id']}"),
+        "career_source_id": job["career_source_id"],
+        "organization_id": job["organization_id"],
+        "company_table": "competitors",
+        "company_id": job["company_id"],
+        "external_job_id": job["external_job_id"],
+        "observed_at": now,
+        "change_type": change_type,
+        "snapshot": snapshot,
+    }
 
 
 def _make_job_payload(
