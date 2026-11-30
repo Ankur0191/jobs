@@ -20,3 +20,8 @@ artifacts/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local Supabase credentials
+.env
+.env.*
+!.env.example
