@@ -155,9 +155,13 @@ class SupabaseRest:
         url = urllib.parse.urljoin(self.base_url, resource)
         headers = {
             "apikey": self.secret_key,
-            "Authorization": f"Bearer {self.secret_key}",
             "Accept": "application/json",
         }
+        # Modern sb_secret keys are opaque API keys, not JWTs. Supabase expects
+        # them in apikey only; duplicating one into Authorization is rejected.
+        # Legacy service_role keys are JWTs and remain valid in both headers.
+        if not self.secret_key.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {self.secret_key}"
         data = None
         if payload is not None:
             data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -236,10 +240,11 @@ def _client() -> SupabaseRest:
         or DEFAULT_PROJECT_URL
     )
     secret = (
-        os.getenv("TICRIVALMAP_SUPABASE_SERVICE_ROLE_KEY")
+        os.getenv("TICRIVALMAP_SUPABASE_SECRET_KEY")
+        or os.getenv("TICRIVALMAP_SUPABASE_SERVICE_ROLE_KEY")
         or os.getenv("TICRIVALMAP_SERVICE_ROLE_KEY")
-        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
         or os.getenv("SUPABASE_SECRET_KEY")
+        or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
     )
     if not secret:
         raise RuntimeError(
