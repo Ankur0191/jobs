@@ -71,6 +71,20 @@ def _category_match_key(value: str) -> str:
 
 
 def _category_routes(page: Any, categories: list[str]) -> dict[str, str]:
+    # siteConfig is a separate eager-loaded DDO from eagerLoadRefineSearch.
+    # Wait for its category map explicitly instead of racing the two payloads.
+    page.wait_for_function(
+        """() => {
+          const app = window.phApp;
+          const config = app && app.ddo && app.ddo.siteConfig;
+          const data = config && config.data;
+          const map = (data && data.categoryUrlMap) ||
+                      (config && config.categoryUrlMap) ||
+                      (app && app.categoryUrlMap);
+          return !!(map && Object.keys(map).length);
+        }""",
+        timeout=DDO_WAIT_MS,
+    )
     rows = page.evaluate("""() => {
       // In the captured Phenom source this map is nested under
       // phApp.ddo.siteConfig.data, not directly on phApp.
