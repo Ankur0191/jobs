@@ -173,18 +173,31 @@ def crawl_bureau_veritas(
     page_ceiling = max(100000, int(max_pages))
     while pages < page_ceiling:
         url = _page_url(base_url, offset, categories)
+        previous_first_id = None
         if page.url != url:
+            previous_first_id = page.evaluate("""() => {
+              const jobs = window.phApp && window.phApp.ddo &&
+                window.phApp.ddo.eagerLoadRefineSearch &&
+                window.phApp.ddo.eagerLoadRefineSearch.data &&
+                window.phApp.ddo.eagerLoadRefineSearch.data.jobs;
+              const first = Array.isArray(jobs) ? jobs[0] : null;
+              return first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;
+            }""")
             page.goto(url, wait_until="commit", timeout=60000)
         # Phenom's sessionParams.from is not consistently refreshed by a
-        # direct query-string navigation. The URL is the reliable source of
-        # the requested offset; wait for the page's DDO payload to be present.
+        # direct query-string navigation. Wait for the requested URL offset
+        # AND a changed first-record ID so a stale DDO payload cannot pass.
         page.wait_for_function(
             "(expected) => {"
             " const requested = new URL(window.location.href).searchParams.get('from') || '0';"
             " const ddo = window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch;"
-            " return String(requested) === String(expected) && !!(ddo && ddo.status === 200 && ddo.data && Array.isArray(ddo.data.jobs));"
+            " const jobs = ddo && ddo.data && ddo.data.jobs;"
+            " const first = Array.isArray(jobs) && jobs.length ? jobs[0] : null;"
+            " const firstId = first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;"
+            " return String(requested) === String(expected) && !!(ddo && ddo.status === 200 && Array.isArray(jobs))"
+            " && (expected === 0 || firstId !== previous);"
             "}",
-            arg=offset,
+            arg={"expected": offset, "previous": previous_first_id},
             timeout=DDO_WAIT_MS,
         )
         payload = _read_page_payload(page)
