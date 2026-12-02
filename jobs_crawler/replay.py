@@ -316,11 +316,13 @@ def replay_site(
             no_viewport=True,
             args=["--start-maximized"],
         )
-        context.tracing.start(screenshots=True, snapshots=True, sources=True)
+        if site != "bureau_veritas":
+            context.tracing.start(screenshots=True, snapshots=True, sources=True)
         page = context.pages[0] if context.pages else context.new_page()
         try:
-            page.goto(start_url, wait_until="domcontentloaded", timeout=90000)
-            page.wait_for_timeout(1300)
+            page.goto(start_url, wait_until="commit" if site == "bureau_veritas" else "domcontentloaded", timeout=90000)
+            if site != "bureau_veritas":
+                page.wait_for_timeout(1300)
             if site == "sgs":
                 # Do not run the broad page extractor at startup: SGS jobs are
                 # extracted from each department article in incremental batches.
@@ -578,10 +580,11 @@ def replay_site(
                         print(f"[details] {detail_index}/{len(job_items)} visited")
                     page.wait_for_timeout(500)
 
-            try:
-                context.tracing.stop(path=str(trace_path))
-            except Exception as exc:
-                report["warnings"].append(f"Trace save warning: {str(exc)[:200]}")
+            if site != "bureau_veritas":
+                try:
+                    context.tracing.stop(path=str(trace_path))
+                except Exception as exc:
+                    report["warnings"].append(f"Trace save warning: {str(exc)[:200]}")
         finally:
             context.close()
 
