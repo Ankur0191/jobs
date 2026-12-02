@@ -188,7 +188,9 @@ def crawl_bureau_veritas(
         # direct query-string navigation. Wait for the requested URL offset
         # AND a changed first-record ID so a stale DDO payload cannot pass.
         page.wait_for_function(
-            "(expected) => {"
+            "(arg) => {"
+            " const expected = arg.expected;"
+            " const previous = arg.previous;"
             " const requested = new URL(window.location.href).searchParams.get('from') || '0';"
             " const ddo = window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch;"
             " const jobs = ddo && ddo.data && ddo.data.jobs;"
