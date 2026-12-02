@@ -84,12 +84,14 @@ def _select_all_categories(page: Any) -> tuple[list[str], str]:
     # Clear any category inherited from the category landing page. Find the
     # visible custom control: the portal may render hidden duplicate widgets.
     clear_all = page.locator('[data-ph-at-id="clear-all-facet-tags-link"]')
+    clear_clicked = False
     for clear_index in range(clear_all.count()):
         candidate = clear_all.nth(clear_index)
         if candidate.is_visible():
             candidate.click(timeout=DDO_WAIT_MS)
+            clear_clicked = True
             break
-    if clear_all.count():
+    if clear_clicked:
         page.wait_for_function(
             """() => {
               const boxes = Array.from(document.querySelectorAll(
