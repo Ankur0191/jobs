@@ -340,6 +340,7 @@ def replay_site(
                 # the URL. Never replay checkbox clicks: that toggles selected
                 # categories off/on and can leave only one category active.
                 report["recorded_actions_ignored"] = len(actions)
+                report["actions_total"] = 0
                 bv_result = crawl_bureau_veritas(
                     page=page,
                     start_url=start_url,
@@ -353,7 +354,9 @@ def replay_site(
                     key: value for key, value in bv_result.items() if key != "jobs"
                 }
                 report["detail_saved"] = int(bv_result.get("detail_saved") or 0)
-                report["detail_attempted"] = report["detail_saved"] + int(bv_result.get("detail_missing") or 0)
+                # DDO-supplied descriptions are already saved. Only missing
+                # descriptions are opened individually in the fallback pass.
+                report["detail_attempted"] = report["detail_saved"]
                 for item in bv_result.get("categories", []):
                     detected_categories[item["name"].casefold()] = item
                 report["listing_pages"].append({
