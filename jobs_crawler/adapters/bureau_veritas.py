@@ -59,6 +59,10 @@ def _read_page_payload(page: Any) -> dict:
     }""")
 
 
+def _category_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
+
+
 def _job_url(job: dict) -> str:
     explicit = job.get("jobUrl") or job.get("url")
     if explicit:
@@ -162,6 +166,7 @@ def crawl_bureau_veritas(
     empty_retries = 0
     detail_saved = 0
     detail_missing = 0
+    observed_categories: set[str] = set()
 
     # For this source, max_pages is a safety ceiling only. The caller's
     # generic default (100) is too low for a full global vacancy inventory.
@@ -200,6 +205,10 @@ def crawl_bureau_veritas(
 
         batch = []
         for raw in jobs:
+            raw_categories = [raw.get("category")] + list(raw.get("multi_category") or [])
+            observed_categories.update(
+                _category_key(name) for name in raw_categories if name
+            )
             listing, detail = _normalize(raw)
             key = listing.get("job_id") or listing.get("url")
             if not key:
@@ -233,6 +242,17 @@ def crawl_bureau_veritas(
             f"but Phenom reported {total_hits}. Pages={pages}, next offset={offset}."
         )
 
+    missing_categories = [
+        name for name in categories
+        if int(category_counts.get(name) or 0) > 0
+        and _category_key(name) not in observed_categories
+    ]
+    if missing_categories:
+        raise RuntimeError(
+            "The all-category filter did not produce jobs from every positive-count facet. "
+            f"Missing categories: {missing_categories}. The run is not marked complete."
+        )
+
     return {
         "jobs": all_jobs,
         "pages": pages,
@@ -240,6 +260,11 @@ def crawl_bureau_veritas(
         "categories": [{"name": name, "count": category_counts.get(name)} for name in categories],
         "detail_saved": detail_saved,
         "detail_missing": detail_missing,
+        "category_coverage": {
+            "selected_categories": len(categories),
+            "categories_with_jobs": len(observed_categories),
+            "missing_categories": missing_categories,
+        },
         "category_selection_mode": "selected_fields URL parameter; no checkbox clicks",
         "complete": bool(total_hits == len(all_jobs)),
     }
