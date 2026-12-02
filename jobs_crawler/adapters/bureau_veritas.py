@@ -297,12 +297,18 @@ def crawl_bureau_veritas(
                     page.goto(url, wait_until="commit", timeout=60000)
                     page.wait_for_function(
                         """(arg) => {
-                          const requested = new URL(window.location.href).searchParams.get('from') || '0';
+                          const currentUrl = new URL(window.location.href);
+                          const requested = currentUrl.searchParams.get('from') || '0';
                           const ddo = window.phApp && window.phApp.ddo &&
                             window.phApp.ddo.eagerLoadRefineSearch;
                           const jobs = ddo && ddo.data && ddo.data.jobs;
                           if (String(requested) !== String(arg.offset) ||
+                              !currentUrl.pathname.endsWith('/' + arg.path) ||
                               !(ddo && ddo.status === 200 && Array.isArray(jobs))) return false;
+                          // Require the current category's own reported total.
+                          // This prevents a stale DDO payload from the previous
+                          // category being accepted after a fast navigation.
+                          if (Number(ddo.totalHits || 0) !== Number(arg.expectedTotal)) return false;
                           // Never accept a transient empty DDO response as a
                           // completed page. For offset pages, also reject the
                           // previous page's stale first record.
@@ -312,7 +318,12 @@ def crawl_bureau_veritas(
                           const firstId = String(first.jobId || first.reqId || first.jobSeqNo || '');
                           return firstId !== arg.previous;
                         }""",
-                        arg={"offset": category_offset, "previous": previous_first_id},
+                        arg={
+                            "offset": category_offset,
+                            "previous": previous_first_id,
+                            "path": route,
+                            "expectedTotal": expected_facet_count if category_total is None else category_total,
+                        },
                         timeout=DDO_WAIT_MS,
                     )
                     last_navigation_error = None
