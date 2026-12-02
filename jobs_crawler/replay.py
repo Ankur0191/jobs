@@ -419,7 +419,7 @@ def replay_site(
                         action.get("kind") == "click"
                         and bool(query.get("from"))
                         and (
-                            re.fullmatch(r"(?:Page\\s*)?\\d+", target_name, flags=re.IGNORECASE)
+                            re.fullmatch(r"(?:Page\s*)?\d+", target_name, flags=re.IGNORECASE)
                             or target.get("role") == "button"
                         )
                     )
