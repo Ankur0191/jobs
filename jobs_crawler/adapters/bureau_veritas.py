@@ -63,6 +63,83 @@ def _category_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
 
 
+def _select_all_categories(page: Any) -> tuple[list[str], str]:
+    """Select every category through the real UI so Phenom updates its state."""
+    facet_selector = (
+        'input[data-ph-at-id="facet-checkbox"]'
+        '[data-ph-at-facetkey="facet-category"]'
+    )
+    page.locator(facet_selector).first.wait_for(state="visible", timeout=DDO_WAIT_MS)
+
+    # Clear any category inherited from the category landing page. This also
+    # avoids duplicate chips / accidental toggling from a previously selected
+    # category.
+    clear_all = page.locator('[data-ph-at-id="clear-all-facet-tags-link"]')
+    if clear_all.count() and clear_all.first.is_visible():
+        clear_all.first.click()
+        page.wait_for_function(
+            """() => {
+              const boxes = Array.from(document.querySelectorAll(
+                'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+              ));
+              const tags = Array.from(document.querySelectorAll(
+                '[data-ph-at-id="tag-category-link"]'
+              ));
+              return boxes.length > 0 && boxes.every(box => !box.checked) && tags.length === 0;
+            }""",
+            timeout=DDO_WAIT_MS,
+        )
+
+    names = page.locator(facet_selector).evaluate_all(
+        "(els) => els.map(el => (el.getAttribute('data-ph-at-text') || '').trim()).filter(Boolean)"
+    )
+    names = list(dict.fromkeys(names))
+    if not names:
+        raise RuntimeError("Bureau Veritas category checkboxes were not rendered.")
+
+    for name in names:
+        selector = (
+            facet_selector
+            + "[data-ph-at-text="
+            + json.dumps(name, ensure_ascii=False)
+            + "]"
+        )
+        checkbox = page.locator(selector).first
+        if not checkbox.is_checked():
+            checkbox.check(timeout=DDO_WAIT_MS)
+        page.wait_for_function(
+            """(name) => {
+              const boxes = Array.from(document.querySelectorAll(
+                'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+              ));
+              const box = boxes.find(el => (el.getAttribute('data-ph-at-text') || '').trim() === name);
+              const tags = Array.from(document.querySelectorAll(
+                '[data-ph-at-id="tag-category-link"]'
+              ));
+              return !!(box && box.checked && tags.some(tag => tag.getAttribute('data-ph-at-text') === name));
+            }""",
+            arg=name,
+            timeout=DDO_WAIT_MS,
+        )
+
+    state = page.evaluate("""() => {
+      const raw = window.phApp && window.phApp.sessionParams &&
+        window.phApp.sessionParams.selected_fields;
+      if (!raw) return null;
+      try { return JSON.parse(decodeURIComponent(raw)); }
+      catch (_) { try { return JSON.parse(raw); } catch (_) { return null; } }
+    }""")
+    selected = (state or {}).get("category") or []
+    selected_keys = {_category_key(str(value)) for value in selected}
+    missing = [name for name in names if _category_key(name) not in selected_keys]
+    if missing:
+        raise RuntimeError(
+            "The Phenom UI showed categories as selected but sessionParams did not "
+            f"contain them. Missing: {missing}; selected_fields={state!r}"
+        )
+    return names, json.dumps({"category": selected}, ensure_ascii=False, separators=(",", ":"))
+
+
 def _job_url(job: dict) -> str:
     explicit = job.get("jobUrl") or job.get("url")
     if explicit:
@@ -151,13 +228,14 @@ def crawl_bureau_veritas(
         timeout=DDO_WAIT_MS,
     )
     initial = _read_page_payload(page)
-    categories = list(dict.fromkeys(
-        [item["name"] for item in initial.get("categories", []) if item.get("name")]
-        + list(expected_categories)
-    ))
-    if not categories:
+    live_categories = [item["name"] for item in initial.get("categories", []) if item.get("name")]
+    if not live_categories:
         raise RuntimeError("Bureau Veritas category facets were not found; refusing a zero-job success.")
 
+    # Do not synthesize selected_fields and hope the server accepts it. The
+    # Phenom page has an Aurelia-bound checkbox model; select each real facet
+    # in headless Chromium and then reuse the exact state produced by the UI.
+    categories, selected_fields_json = _select_all_categories(page)
     category_counts = {item["name"]: item.get("count", 0) for item in initial.get("categories", [])}
     all_jobs: dict[str, dict] = {}
     total_hits = 0
@@ -173,6 +251,12 @@ def crawl_bureau_veritas(
     page_ceiling = max(100000, int(max_pages))
     while pages < page_ceiling:
         url = _page_url(base_url, offset, categories)
+        # Replace the helper's JSON with the exact category selection produced
+        # by the page's own checkbox handlers.
+        parts = urlsplit(url)
+        query = dict(__import__("urllib.parse", fromlist=["parse_qsl"]).parse_qsl(parts.query, keep_blank_values=True))
+        query["selected_fields"] = selected_fields_json
+        url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
         previous_first_id = None
         if page.url != url:
             previous_first_id = page.evaluate("""() => {
