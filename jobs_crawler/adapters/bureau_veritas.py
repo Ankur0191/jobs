@@ -113,12 +113,6 @@ def _select_all_categories(page: Any) -> tuple[list[str], str]:
         raise RuntimeError("Bureau Veritas category checkboxes were not rendered.")
 
     for name in names:
-        selector = (
-            facet_selector
-            + "[data-ph-at-text="
-            + json.dumps(name, ensure_ascii=False)
-            + "]"
-        )
         # Resolve the *visible* copy of this category. Phenom may render
         # multiple responsive copies of the same facet; the first input can be
         # display:none even though a visible desktop label exists.
