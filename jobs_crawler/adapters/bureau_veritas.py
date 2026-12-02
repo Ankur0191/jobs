@@ -1,33 +1,237 @@
-"""Bureau Veritas adapter metadata.
+"""Fast, deterministic Bureau Veritas (Phenom) collector.
 
-The career portal exposes department facets. During the first learning session,
-select all categories required for the collection and apply the filter. The
-recorder stores the exact sequence; these category names are also used to
-validate the captured page state.
+The portal embeds its paginated result payload in phApp.ddo.eagerLoadRefineSearch.
+Use that structured payload instead of clicking category checkboxes or scraping
+only the currently rendered cards.
 """
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlencode, urlsplit, urlunsplit
+from typing import Any
 
 SITE_KEY = "bureau_veritas"
 COMPANY_NAME = "Bureau Veritas"
+CATEGORY_PAGE = "https://jobs.bureauveritas.com/gb/en/c/audit-certification-jobs"
+DDO_WAIT_MS = 20000
 
-EXPECTED_DEPARTMENTS = (
-    "Audit / Certification",
-    "Consultancy",
-    "Customer Service",
-    "Data Management",
-    "Digital Transformation / Artificial Intelligence",
-    "Engineering",
-    "Finance & Accounting",
-    "Human Resources",
-    "Information Technology (IT)",
-    "Inspection",
-    "Internships, Apprenticeships and Graduate Traineeships",
-    "Laboratory Services",
-    "Legal and Compliance",
-    "Marketing and Communications",
-    "Procurement",
-    "Project Management",
-    "Quality, Health, Safety and Environment",
-    "Sales",
-    "Surveying",
-    "Sustainability and Renewable Energy",
-)
+
+def _slug(value: str) -> str:
+    value = re.sub(r"[^A-Za-z0-9]+", "-", (value or "").strip()).strip("-")
+    return value or "job"
+
+
+def _page_url(base_url: str, offset: int, categories: list[str]) -> str:
+    parts = urlsplit(base_url)
+    selected = {"category": categories}
+    query = urlencode({
+        "from": str(offset),
+        "s": "1",
+        "selected_fields": json.dumps(selected, ensure_ascii=False, separators=(",", ":")),
+    })
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
+def _read_page_payload(page: Any) -> dict:
+    return page.evaluate("""() => {
+      const app = window.phApp;
+      const ddo = app && app.ddo && app.ddo.eagerLoadRefineSearch;
+      const data = ddo && ddo.data;
+      const jobs = data && Array.isArray(data.jobs) ? data.jobs : null;
+      const inputs = Array.from(document.querySelectorAll(
+        'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+      ));
+      const categories = inputs.map((el) => ({
+        name: (el.getAttribute('data-ph-at-text') || '').trim(),
+        count: Number(el.getAttribute('data-ph-at-count') || 0),
+        checked: !!el.checked
+      })).filter(x => x.name);
+      return {
+        status: ddo && ddo.status,
+        hits: Number(ddo && ddo.hits || (jobs && jobs.length) || 0),
+        totalHits: Number(ddo && ddo.totalHits || 0),
+        jobs,
+        categories,
+        pageFrom: app && app.sessionParams ? String(app.sessionParams.from || '0') : null
+      };
+    }""")
+
+
+def _job_url(job: dict) -> str:
+    explicit = job.get("jobUrl") or job.get("url")
+    if explicit:
+        if str(explicit).startswith("http"):
+            return str(explicit)
+        return "https://jobs.bureauveritas.com" + (str(explicit) if str(explicit).startswith("/") else "/" + str(explicit))
+    job_id = str(job.get("jobId") or job.get("reqId") or "").strip()
+    if not job_id:
+        return ""
+    return f"https://jobs.bureauveritas.com/gb/en/job/{job_id}/{_slug(str(job.get('title') or 'job'))}"
+
+
+def _normalize(job: dict) -> tuple[dict, dict]:
+    parser = job.get("ml_job_parser") or {}
+    description = (
+        parser.get("descriptionTeaser_ats")
+        or parser.get("descriptionTeaser_keyword")
+        or parser.get("descriptionTeaser_first200")
+        or job.get("descriptionTeaser")
+        or ""
+    )
+    url = _job_url(job)
+    locations = job.get("multi_location") or []
+    location = job.get("location") or job.get("cityStateCountry") or job.get("cityState") or (
+        locations[0] if locations else ""
+    )
+    category = job.get("category") or ", ".join(job.get("multi_category") or [])
+    job_id = str(job.get("jobId") or job.get("reqId") or "")
+    listing = {
+        "title": job.get("title") or "",
+        "url": url,
+        "job_id": job_id,
+        "job_seq_no": job.get("jobSeqNo"),
+        "location": location,
+        "country": job.get("country") or "",
+        "category": category,
+        "employment_type": job.get("workingPattern") or job.get("type") or "",
+        "posted_date": job.get("postedDate") or "",
+        "description_raw": description,
+        "card_text": " | ".join(str(x) for x in [
+            job.get("title"), location, category, job.get("workingPattern"),
+            job.get("postedDate"), job.get("educationLevel"), job.get("descriptionTeaser")
+        ] if x),
+        "attributes": job,
+    }
+    detail = {
+        "url": url,
+        "title": job.get("title") or "",
+        "page_title": job.get("title") or "",
+        "description_text": description,
+        "body_text": description,
+        "headings": [],
+        "metadata": {
+            "job_id": job_id,
+            "job_seq_no": job.get("jobSeqNo"),
+            "location": location,
+            "country": job.get("country"),
+            "category": category,
+            "employment_type": job.get("workingPattern"),
+            "posted_date": job.get("postedDate"),
+            "education_level": job.get("educationLevel"),
+            "city": job.get("city"),
+            "state": job.get("state"),
+            "department": job.get("department"),
+            "skills": job.get("ml_skills") or [],
+        },
+    }
+    return listing, detail
+
+
+def crawl_bureau_veritas(
+    page: Any,
+    start_url: str,
+    storage: Any,
+    company: str,
+    expected_categories: list[str] | None = None,
+    max_pages: int = 10000,
+) -> dict:
+    """Collect all category-selected results from Phenom's embedded DDO payload."""
+    expected_categories = expected_categories or []
+    # Learning playbooks contain accidental category toggles. Never replay them.
+    base_url = CATEGORY_PAGE
+    page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
+    page.wait_for_function(
+        "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
+        timeout=DDO_WAIT_MS,
+    )
+    initial = _read_page_payload(page)
+    categories = list(dict.fromkeys(
+        item["name"] for item in initial.get("categories", []) if item.get("name")
+    ))
+    if not categories:
+        categories = list(dict.fromkeys(expected_categories))
+    if not categories:
+        raise RuntimeError("Bureau Veritas category facets were not found; refusing a zero-job success.")
+
+    category_counts = {item["name"]: item.get("count", 0) for item in initial.get("categories", [])}
+    all_jobs: dict[str, dict] = {}
+    total_hits = 0
+    offset = 0
+    pages = 0
+    empty_retries = 0
+    detail_saved = 0
+    detail_missing = 0
+
+    while pages < max_pages:
+        url = _page_url(base_url, offset, categories)
+        if page.url != url:
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_function(
+            "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
+            timeout=DDO_WAIT_MS,
+        )
+        payload = _read_page_payload(page)
+        jobs = payload.get("jobs") or []
+        total_hits = int(payload.get("totalHits") or total_hits)
+        pages += 1
+
+        if not jobs and offset < total_hits and empty_retries < 3:
+            empty_retries += 1
+            page.wait_for_timeout(400 * empty_retries)
+            continue
+        if not jobs:
+            if offset < total_hits:
+                raise RuntimeError(
+                    f"Empty DDO page at offset {offset} while totalHits={total_hits}; "
+                    "stopped rather than silently claiming completeness."
+                )
+            break
+        empty_retries = 0
+
+        batch = []
+        for raw in jobs:
+            listing, detail = _normalize(raw)
+            key = listing.get("job_id") or listing.get("url")
+            if not key:
+                continue
+            all_jobs[key] = listing
+            if listing.get("url"):
+                storage.save_job_detail(detail, company, listing_job=listing)
+                if detail["description_text"]:
+                    detail_saved += 1
+                else:
+                    detail_missing += 1
+            batch.append(listing)
+
+        storage.save_jobs(batch, page.url)
+        storage.save_job_observations(
+            [{"url": row["url"], **row} for row in batch if row.get("url")],
+            page.url,
+            datetime.now(timezone.utc).isoformat(),
+        )
+        print(
+            f"[Bureau Veritas] page {pages} | offset {offset} | "
+            f"{len(jobs)} records | {len(all_jobs)} unique / {total_hits} reported"
+        )
+        offset += len(jobs)
+        if offset >= total_hits:
+            break
+
+    if total_hits and len(all_jobs) < total_hits:
+        raise RuntimeError(
+            f"Incomplete Bureau Veritas crawl: collected {len(all_jobs)} unique jobs "
+            f"but Phenom reported {total_hits}. Pages={pages}, next offset={offset}."
+        )
+
+    return {
+        "jobs": all_jobs,
+        "pages": pages,
+        "total_hits": total_hits,
+        "categories": [{"name": name, "count": category_counts.get(name)} for name in categories],
+        "detail_saved": detail_saved,
+        "detail_missing": detail_missing,
+        "category_selection_mode": "selected_fields URL parameter; no checkbox clicks",
+        "complete": bool(total_hits == len(all_jobs)),
+    }
