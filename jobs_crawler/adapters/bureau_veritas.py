@@ -12,6 +12,8 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from typing import Any
 
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
 SITE_KEY = "bureau_veritas"
 COMPANY_NAME = "Bureau Veritas"
 CATEGORY_PAGE = "https://jobs.bureauveritas.com/gb/en/c/audit-certification-jobs"
@@ -287,23 +289,66 @@ def crawl_bureau_veritas(
                   const first = Array.isArray(jobs) ? jobs[0] : null;
                   return first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;
                 }""")
-            page.goto(url, wait_until="commit", timeout=60000)
-            page.wait_for_function(
-                """(arg) => {
-                  const requested = new URL(window.location.href).searchParams.get('from') || '0';
+            navigation_attempts = 0
+            last_navigation_error = None
+            while navigation_attempts < 3:
+                navigation_attempts += 1
+                try:
+                    page.goto(url, wait_until="commit", timeout=60000)
+                    page.wait_for_function(
+                        """(arg) => {
+                          const requested = new URL(window.location.href).searchParams.get('from') || '0';
+                          const ddo = window.phApp && window.phApp.ddo &&
+                            window.phApp.ddo.eagerLoadRefineSearch;
+                          const jobs = ddo && ddo.data && ddo.data.jobs;
+                          if (String(requested) !== String(arg.offset) ||
+                              !(ddo && ddo.status === 200 && Array.isArray(jobs))) return false;
+                          // Never accept a transient empty DDO response as a
+                          // completed page. For offset pages, also reject the
+                          // previous page's stale first record.
+                          if (jobs.length === 0) return false;
+                          if (arg.offset === 0) return true;
+                          const first = jobs[0];
+                          const firstId = String(first.jobId || first.reqId || first.jobSeqNo || '');
+                          return firstId !== arg.previous;
+                        }""",
+                        arg={"offset": category_offset, "previous": previous_first_id},
+                        timeout=DDO_WAIT_MS,
+                    )
+                    last_navigation_error = None
+                    break
+                except PlaywrightTimeoutError as exc:
+                    last_navigation_error = exc
+                    if navigation_attempts < 3:
+                        print(
+                            f"[Bureau Veritas] retrying {category} offset "
+                            f"{category_offset} after empty/stale DDO "
+                            f"({navigation_attempts}/3)"
+                        )
+                        page.wait_for_timeout(700 * navigation_attempts)
+
+            if last_navigation_error is not None:
+                diagnostic = page.evaluate("""() => {
                   const ddo = window.phApp && window.phApp.ddo &&
                     window.phApp.ddo.eagerLoadRefineSearch;
                   const jobs = ddo && ddo.data && ddo.data.jobs;
-                  if (String(requested) !== String(arg.offset) ||
-                      !(ddo && ddo.status === 200 && Array.isArray(jobs))) return false;
-                  if (arg.offset === 0 || !jobs.length) return true;
-                  const first = jobs[0];
-                  const firstId = String(first.jobId || first.reqId || first.jobSeqNo || '');
-                  return firstId !== arg.previous;
-                }""",
-                arg={"offset": category_offset, "previous": previous_first_id},
-                timeout=DDO_WAIT_MS,
-            )
+                  const first = Array.isArray(jobs) && jobs.length ? jobs[0] : null;
+                  return {
+                    url: window.location.href,
+                    status: ddo && ddo.status,
+                    totalHits: ddo && ddo.totalHits,
+                    jobsLength: Array.isArray(jobs) ? jobs.length : null,
+                    firstJobId: first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null,
+                    sessionFrom: window.phApp && window.phApp.sessionParams
+                      ? String(window.phApp.sessionParams.from || '0') : null
+                  };
+                }""")
+                raise RuntimeError(
+                    f"Phenom pagination did not return a fresh non-empty page for "
+                    f"{category!r} at offset {category_offset} after "
+                    f"{navigation_attempts} attempts. Previous first job ID="
+                    f"{previous_first_id!r}; last state={diagnostic!r}"
+                ) from last_navigation_error
 
             payload = _read_page_payload(page)
             jobs = payload.get("jobs") or []
