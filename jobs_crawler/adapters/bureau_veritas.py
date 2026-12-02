@@ -387,6 +387,7 @@ def crawl_bureau_veritas(
 
         category_results.append({
             "name": category,
+            "count": expected_facet_count,
             "facet_count": expected_facet_count,
             "route": route,
             "total_hits": category_total,
