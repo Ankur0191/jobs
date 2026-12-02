@@ -141,7 +141,7 @@ def crawl_bureau_veritas(
     expected_categories = expected_categories or []
     # Learning playbooks contain accidental category toggles. Never replay them.
     base_url = CATEGORY_PAGE
-    page.goto(base_url, wait_until="domcontentloaded", timeout=60000)
+    page.goto(base_url, wait_until="commit", timeout=60000)
     page.wait_for_function(
         "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
         timeout=DDO_WAIT_MS,
@@ -169,7 +169,7 @@ def crawl_bureau_veritas(
     while pages < page_ceiling:
         url = _page_url(base_url, offset, categories)
         if page.url != url:
-            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            page.goto(url, wait_until="commit", timeout=60000)
         page.wait_for_function(
             "(expected) => !!(window.phApp && window.phApp.sessionParams && String(window.phApp.sessionParams.from || '0') === String(expected) && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.status === 200 && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
             arg=offset,
