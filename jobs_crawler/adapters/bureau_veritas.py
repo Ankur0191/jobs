@@ -227,10 +227,21 @@ def crawl_bureau_veritas(
         "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
         timeout=DDO_WAIT_MS,
     )
+    # The DDO payload and the Aurelia facet widget hydrate independently.
+    # A successful DDO response does not mean the checkbox DOM is ready yet.
+    page.wait_for_function(
+        """() => document.querySelectorAll(
+          'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+        ).length > 0""",
+        timeout=DDO_WAIT_MS,
+    )
     initial = _read_page_payload(page)
     live_categories = [item["name"] for item in initial.get("categories", []) if item.get("name")]
     if not live_categories:
-        raise RuntimeError("Bureau Veritas category facets were not found; refusing a zero-job success.")
+        raise RuntimeError(
+            "Bureau Veritas category checkbox controls appeared but their "
+            "data-ph-at-text attributes were empty; refusing a zero-job success."
+        )
 
     # Do not synthesize selected_fields and hope the server accepts it. The
     # Phenom page has an Aurelia-bound checkbox model; select each real facet
