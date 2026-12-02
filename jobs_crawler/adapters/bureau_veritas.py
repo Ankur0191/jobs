@@ -305,10 +305,13 @@ def crawl_bureau_veritas(
                           if (String(requested) !== String(arg.offset) ||
                               !currentUrl.pathname.endsWith('/' + arg.path) ||
                               !(ddo && ddo.status === 200 && Array.isArray(jobs))) return false;
-                          // Require the current category's own reported total.
-                          // This prevents a stale DDO payload from the previous
-                          // category being accepted after a fast navigation.
-                          if (Number(ddo.totalHits || 0) !== Number(arg.expectedTotal)) return false;
+                          // Validate totalHits on the category's first page.
+                          // On later pages Phenom can update jobs/sessionParams
+                          // before totalHits, which may temporarily remain from
+                          // the previously visited category. Do not block a
+                          // fresh page on that independently stale field.
+                          if (Number(arg.offset) === 0 &&
+                              Number(ddo.totalHits || 0) !== Number(arg.expectedTotal)) return false;
                           // Never accept a transient empty DDO response as a
                           // completed page. For offset pages, also reject the
                           // previous page's stale first record.
