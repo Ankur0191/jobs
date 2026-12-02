@@ -72,7 +72,14 @@ def _category_match_key(value: str) -> str:
 
 def _category_routes(page: Any, categories: list[str]) -> dict[str, str]:
     rows = page.evaluate("""() => {
-      const map = window.phApp && window.phApp.categoryUrlMap || {};
+      // In the captured Phenom source this map is nested under
+      // phApp.ddo.siteConfig.data, not directly on phApp.
+      const app = window.phApp;
+      const siteConfig = app && app.ddo && app.ddo.siteConfig;
+      const data = siteConfig && siteConfig.data;
+      const map = (data && data.categoryUrlMap) ||
+                  (siteConfig && siteConfig.categoryUrlMap) ||
+                  (app && app.categoryUrlMap) || {};
       return Object.entries(map).map(([key, path]) => ({
         key: key.replace(/^BVYBVZGB_/, ''),
         path: String(path || '')
