@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from typing import Any
 
 SITE_KEY = "bureau_veritas"
@@ -254,7 +254,7 @@ def crawl_bureau_veritas(
         # Replace the helper's JSON with the exact category selection produced
         # by the page's own checkbox handlers.
         parts = urlsplit(url)
-        query = dict(__import__("urllib.parse", fromlist=["parse_qsl"]).parse_qsl(parts.query, keep_blank_values=True))
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
         query["selected_fields"] = selected_fields_json
         url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
         previous_first_id = None
@@ -371,6 +371,6 @@ def crawl_bureau_veritas(
             "categories_with_jobs": len(observed_categories),
             "missing_categories": missing_categories,
         },
-        "category_selection_mode": "selected_fields URL parameter; no checkbox clicks",
+        "category_selection_mode": "all live category checkboxes selected in headless browser; exact Phenom selected_fields reused",
         "complete": bool(total_hits == len(all_jobs)),
     }
