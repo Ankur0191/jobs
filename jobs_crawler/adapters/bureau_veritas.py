@@ -148,10 +148,9 @@ def crawl_bureau_veritas(
     )
     initial = _read_page_payload(page)
     categories = list(dict.fromkeys(
-        item["name"] for item in initial.get("categories", []) if item.get("name")
+        [item["name"] for item in initial.get("categories", []) if item.get("name")]
+        + list(expected_categories)
     ))
-    if not categories:
-        categories = list(dict.fromkeys(expected_categories))
     if not categories:
         raise RuntimeError("Bureau Veritas category facets were not found; refusing a zero-job success.")
 
@@ -164,18 +163,27 @@ def crawl_bureau_veritas(
     detail_saved = 0
     detail_missing = 0
 
-    while pages < max_pages:
+    # For this source, max_pages is a safety ceiling only. The caller's
+    # generic default (100) is too low for a full global vacancy inventory.
+    page_ceiling = max(100000, int(max_pages))
+    while pages < page_ceiling:
         url = _page_url(base_url, offset, categories)
         if page.url != url:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
         page.wait_for_function(
-            "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
+            "(expected) => !!(window.phApp && window.phApp.sessionParams && String(window.phApp.sessionParams.from || '0') === String(expected) && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.status === 200 && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
+            arg=offset,
             timeout=DDO_WAIT_MS,
         )
         payload = _read_page_payload(page)
         jobs = payload.get("jobs") or []
         total_hits = int(payload.get("totalHits") or total_hits)
         pages += 1
+        if pages == 1 and total_hits <= 0:
+            raise RuntimeError(
+                "Phenom returned totalHits=0 after selecting all category facets; "
+                "check selected_fields URL handling before accepting this run."
+            )
 
         if not jobs and offset < total_hits and empty_retries < 3:
             empty_retries += 1
