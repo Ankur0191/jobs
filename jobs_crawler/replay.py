@@ -336,9 +336,9 @@ def replay_site(
                 _track_categories(initial_snapshot, detected_categories)
 
             if site == "bureau_veritas":
-                # Phenom category selection is expressed as selected_fields in
-                # the URL. Never replay checkbox clicks: that toggles selected
-                # categories off/on and can leave only one category active.
+                # Phenom exposes one dedicated category URL per facet.
+                # The adapter crawls each category route independently and
+                # merges results by requisition ID; no checkbox clicks are used.
                 report["recorded_actions_ignored"] = len(actions)
                 report["actions_total"] = 0
                 bv_result = crawl_bureau_veritas(
@@ -364,7 +364,7 @@ def replay_site(
                     "jobs_on_page": len(all_jobs),
                     "pages_crawled": bv_result["pages"],
                     "total_hits": bv_result["total_hits"],
-                    "collection_mode": "phenom_embedded_ddo_all_categories",
+                    "collection_mode": "phenom_category_url_map",
                 })
                 if not bv_result.get("complete"):
                     raise RuntimeError("Bureau Veritas collector did not verify a complete result set.")
