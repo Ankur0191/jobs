@@ -13,6 +13,7 @@ from playwright.sync_api import sync_playwright
 
 from .extractor import extract_job_detail, extract_page
 from .adapters.sgs import DEPARTMENTS, expand_department_until_exhausted, extract_department_jobs
+from .adapters.bureau_veritas import crawl_bureau_veritas
 from .registry import get_site
 from .storage import SiteStorage, read_json, utc_now, write_json
 
@@ -328,11 +329,41 @@ def replay_site(
                     page.url,
                     phase="sgs_run_started",
                 )
-            else:
+            elif site != "bureau_veritas":
                 initial_snapshot = _capture(page, storage, site, company, "replay")
                 _track_categories(initial_snapshot, detected_categories)
 
-            if site == "sgs":
+            if site == "bureau_veritas":
+                # Phenom category selection is expressed as selected_fields in
+                # the URL. Never replay checkbox clicks: that toggles selected
+                # categories off/on and can leave only one category active.
+                report["recorded_actions_ignored"] = len(actions)
+                bv_result = crawl_bureau_veritas(
+                    page=page,
+                    start_url=start_url,
+                    storage=storage,
+                    company=company,
+                    expected_categories=[item["name"] for item in config.get("reference_categories", [])],
+                    max_pages=max(1, int(max_pages)),
+                )
+                all_jobs.update(bv_result["jobs"])
+                report["bureau_veritas_collection"] = {
+                    key: value for key, value in bv_result.items() if key != "jobs"
+                }
+                report["detail_saved"] = int(bv_result.get("detail_saved") or 0)
+                report["detail_attempted"] = report["detail_saved"] + int(bv_result.get("detail_missing") or 0)
+                for item in bv_result.get("categories", []):
+                    detected_categories[item["name"].casefold()] = item
+                report["listing_pages"].append({
+                    "url": page.url,
+                    "jobs_on_page": len(all_jobs),
+                    "pages_crawled": bv_result["pages"],
+                    "total_hits": bv_result["total_hits"],
+                    "collection_mode": "phenom_embedded_ddo_all_categories",
+                })
+                if not bv_result.get("complete"):
+                    raise RuntimeError("Bureau Veritas collector did not verify a complete result set.")
+            elif site == "sgs":
                 # The learning session contains human scroll positions and
                 # incidental clicks. Do not replay those. The supplied SGS URL
                 # already carries its filter query; enumerate the known
@@ -470,7 +501,11 @@ def replay_site(
                     except Exception as exc:
                         report["warnings"].append(f"Could not restore listing URL: {str(exc)[:200]}")
 
-            if site == "sgs":
+            if site == "bureau_veritas":
+                # Listings and descriptions were already captured directly
+                # from Phenom's complete DDO payload.
+                pass
+            elif site == "sgs":
                 # SGS uses per-department progressive loading ("Show more"),
                 # not numbered result pagination. All job cards have already
                 # been collected from each accordion checkpoint.
@@ -520,6 +555,7 @@ def replay_site(
                 job_items = [
                     (url, job) for url, job in all_jobs.items()
                     if _same_company_domain(url, start_url, site) and _is_job_detail_url(url)
+                    and (site != "bureau_veritas" or not job.get("description_raw"))
                 ]
                 job_items = job_items[: max(0, int(max_details))]
                 for detail_index, (job_url, listing_job) in enumerate(job_items, start=1):
