@@ -487,7 +487,7 @@ def crawl_bureau_veritas(
             "category_match_records": category_match_records,
             "facet_count_matches_total_hits": expected_facet_count == category_total,
             "pages": category_pages,
-            "complete": category_records >= category_total,
+            "complete": category_records == category_total,
         })
 
     missing_categories = [
