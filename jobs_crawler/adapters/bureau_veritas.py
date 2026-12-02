@@ -69,14 +69,27 @@ def _select_all_categories(page: Any) -> tuple[list[str], str]:
         'input[data-ph-at-id="facet-checkbox"]'
         '[data-ph-at-facetkey="facet-category"]'
     )
-    page.locator(facet_selector).first.wait_for(state="visible", timeout=DDO_WAIT_MS)
+    page.wait_for_function(
+        """() => Array.from(document.querySelectorAll(
+          'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+        )).some(box => {
+          const label = box.closest('label');
+          return !!(label && label.getClientRects().length &&
+            getComputedStyle(label).visibility !== 'hidden' &&
+            getComputedStyle(label).display !== 'none');
+        })""",
+        timeout=DDO_WAIT_MS,
+    )
 
-    # Clear any category inherited from the category landing page. This also
-    # avoids duplicate chips / accidental toggling from a previously selected
-    # category.
+    # Clear any category inherited from the category landing page. Find the
+    # visible custom control: the portal may render hidden duplicate widgets.
     clear_all = page.locator('[data-ph-at-id="clear-all-facet-tags-link"]')
-    if clear_all.count() and clear_all.first.is_visible():
-        clear_all.first.click()
+    for clear_index in range(clear_all.count()):
+        candidate = clear_all.nth(clear_index)
+        if candidate.is_visible():
+            candidate.click(timeout=DDO_WAIT_MS)
+            break
+    if clear_all.count():
         page.wait_for_function(
             """() => {
               const boxes = Array.from(document.querySelectorAll(
@@ -104,14 +117,32 @@ def _select_all_categories(page: Any) -> tuple[list[str], str]:
             + json.dumps(name, ensure_ascii=False)
             + "]"
         )
-        checkbox = page.locator(selector).first
-        if not checkbox.is_checked():
-            # Phenom visually hides the native checkbox and draws its own
-            # custom control. Click the associated visible label instead of
-            # Locator.check(), which requires the hidden input to be visible.
-            label = checkbox.locator("xpath=ancestor::label[1]")
-            label.scroll_into_view_if_needed(timeout=DDO_WAIT_MS)
-            label.click(timeout=DDO_WAIT_MS)
+        # Resolve the *visible* copy of this category. Phenom may render
+        # multiple responsive copies of the same facet; the first input can be
+        # display:none even though a visible desktop label exists.
+        click_result = page.evaluate("""(name) => {
+          const boxes = Array.from(document.querySelectorAll(
+            'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
+          )).filter(el => (el.getAttribute('data-ph-at-text') || '').trim() === name);
+          const box = boxes.find(el => {
+            const label = el.closest('label');
+            if (!label || !label.getClientRects().length) return false;
+            const style = getComputedStyle(label);
+            return style.visibility !== 'hidden' && style.display !== 'none';
+          });
+          if (!box) return {ok:false, reason:'no visible label'};
+          if (!box.checked) {
+            const label = box.closest('label');
+            label.scrollIntoView({block:'center', inline:'nearest'});
+            label.click();
+          }
+          return {ok:true, checked:box.checked};
+        }""", name)
+        if not click_result or not click_result.get("ok"):
+            raise RuntimeError(
+                f"Could not find a visible Bureau Veritas category label for {name!r}: "
+                f"{click_result!r}"
+            )
         page.wait_for_function(
             """(name) => {
               const boxes = Array.from(document.querySelectorAll(
