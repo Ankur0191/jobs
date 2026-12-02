@@ -175,8 +175,15 @@ def crawl_bureau_veritas(
         url = _page_url(base_url, offset, categories)
         if page.url != url:
             page.goto(url, wait_until="commit", timeout=60000)
+        # Phenom's sessionParams.from is not consistently refreshed by a
+        # direct query-string navigation. The URL is the reliable source of
+        # the requested offset; wait for the page's DDO payload to be present.
         page.wait_for_function(
-            "(expected) => !!(window.phApp && window.phApp.sessionParams && String(window.phApp.sessionParams.from || '0') === String(expected) && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.status === 200 && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
+            "(expected) => {"
+            " const requested = new URL(window.location.href).searchParams.get('from') || '0';"
+            " const ddo = window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch;"
+            " return String(requested) === String(expected) && !!(ddo && ddo.status === 200 && ddo.data && Array.isArray(ddo.data.jobs));"
+            "}",
             arg=offset,
             timeout=DDO_WAIT_MS,
         )
