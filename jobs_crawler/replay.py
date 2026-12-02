@@ -183,7 +183,9 @@ def _replay_action(page: Any, action: dict, start_url: str, site: str) -> tuple[
 
 def _page_number(url: str) -> int | None:
     query = parse_qs(urlparse(url).query)
-    for key in ("page", "pageNumber", "page_number", "p"):
+    # Bureau Veritas / Phenom pagination uses an offset query parameter:
+    # ?from=10&s=1, ?from=20&s=1, etc. Treat the offset as the page cursor.
+    for key in ("page", "pageNumber", "page_number", "p", "from", "start"):
         values = query.get(key)
         if values:
             try:
@@ -407,7 +409,28 @@ def replay_site(
             else:
                 # Non-SGS sites continue using the recorded workflow until
                 # their own explicit, safe site adapters are implemented.
+                skipped_pagination_actions = 0
                 for index, action in enumerate(actions, start=1):
+                    target = action.get("target") or {}
+                    href = target.get("href") or ""
+                    target_name = (target.get("name") or target.get("text") or "").strip()
+                    query = parse_qs(urlparse(href).query) if href else {}
+                    is_recorded_page_click = (
+                        action.get("kind") == "click"
+                        and bool(query.get("from"))
+                        and (
+                            re.fullmatch(r"(?:Page\\s*)?\\d+", target_name, flags=re.IGNORECASE)
+                            or target.get("role") == "button"
+                        )
+                    )
+                    if is_recorded_page_click:
+                        # Do not replay the pages the user clicked during learning.
+                        # Start at the first filtered results page and let the
+                        # crawler traverse every page sequentially itself.
+                        skipped_pagination_actions += 1
+                        report["actions_succeeded"] += 1
+                        continue
+
                     ok, message = _replay_action(page, action, start_url, site)
                     if ok:
                         report["actions_succeeded"] += 1
@@ -426,6 +449,12 @@ def replay_site(
                         report["warnings"].append(f"Snapshot after action {index}: {str(exc)[:200]}")
                     if index % 25 == 0:
                         print(f"[replay] {index}/{len(actions)} actions processed")
+                report["recorded_pagination_clicks_skipped"] = skipped_pagination_actions
+                if skipped_pagination_actions:
+                    print(
+                        f"[replay] Skipped {skipped_pagination_actions} recorded page-number clicks; "
+                        "automatic pagination will crawl from the first results page."
+                    )
 
             # Preserve the last observed non-detail URL if the recorded sequence
             # happened to navigate directly to a detail page.
