@@ -589,7 +589,17 @@ def replay_site(
                 except Exception as exc:
                     report["warnings"].append(f"Trace save warning: {str(exc)[:200]}")
         finally:
-            context.close()
+            # A crashed/closed Chromium target can make close() raise
+            # TargetClosedError and mask the exception that caused the crawl
+            # to stop. Treat cleanup as best-effort so the real failure is
+            # preserved in the terminal traceback.
+            try:
+                context.close()
+            except Exception as close_exc:
+                report["warnings"].append(
+                    f"Browser context cleanup warning: {type(close_exc).__name__}: "
+                    f"{str(close_exc)[:250]}"
+                )
 
     report["categories_detected"] = sorted(detected_categories.values(), key=lambda item: item["name"].casefold())
     report["detected_category_count_total"] = sum(
