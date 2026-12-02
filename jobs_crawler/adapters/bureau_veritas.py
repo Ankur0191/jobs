@@ -66,7 +66,7 @@ def _category_key(value: str) -> str:
 def _category_match_key(value: str) -> str:
     # The URL map omits the word "and" in several keys while the visible facet
     # names include it (for example, "Legal and Compliance").
-    without_and = re.sub(r"\\band\\b", " ", value or "", flags=re.IGNORECASE)
+    without_and = re.sub(r"\band\b", " ", value or "", flags=re.IGNORECASE)
     return _category_key(without_and)
 
 
@@ -245,6 +245,7 @@ def crawl_bureau_veritas(
         category_records = 0
         category_pages = 0
         category_ids: set[str] = set()
+        category_match_records = 0
         empty_retries = 0
 
         while True:
@@ -321,9 +322,12 @@ def crawl_bureau_veritas(
 
             for raw in jobs:
                 raw_categories = [raw.get("category")] + list(raw.get("multi_category") or [])
-                observed_categories.update(
+                raw_category_keys = {
                     _category_match_key(str(name)) for name in raw_categories if name
-                )
+                }
+                observed_categories.update(raw_category_keys)
+                if _category_match_key(category) in raw_category_keys:
+                    category_match_records += 1
                 listing, detail = _normalize(raw)
                 job_id = str(listing.get("job_id") or "").strip()
                 key = job_id or listing.get("url")
@@ -375,6 +379,11 @@ def crawl_bureau_veritas(
                 f"Incomplete category crawl for {category!r}: received "
                 f"{category_records}/{category_total} records across {category_pages} pages."
             )
+        if category_match_records == 0:
+            raise RuntimeError(
+                f"Category route {route!r} returned {category_records} records, but none "
+                f"contained the expected category {category!r} in category/multi_category."
+            )
 
         category_results.append({
             "name": category,
@@ -383,6 +392,8 @@ def crawl_bureau_veritas(
             "total_hits": category_total,
             "records_collected": category_records,
             "unique_job_ids": len(category_ids),
+            "category_match_records": category_match_records,
+            "facet_count_matches_total_hits": expected_facet_count == category_total,
             "pages": category_pages,
             "complete": category_records == category_total,
         })
