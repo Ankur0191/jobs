@@ -454,10 +454,18 @@ def crawl_bureau_veritas(
             if category_offset >= category_total:
                 break
 
-        if category_records != category_total:
+        if category_records < category_total:
             raise RuntimeError(
                 f"Incomplete category crawl for {category!r}: received "
                 f"{category_records}/{category_total} records across {category_pages} pages."
+            )
+        if category_records > category_total:
+            print(
+                f"[Bureau Veritas] WARNING: {category} returned "
+                f"{category_records} records although Phenom reported "
+                f"{category_total}; retaining all returned records. "
+                f"Unique job IDs in this category: {len(category_ids)}; "
+                f"category-matched records: {category_match_records}."
             )
         if category_match_records == 0:
             raise RuntimeError(
@@ -471,12 +479,15 @@ def crawl_bureau_veritas(
             "facet_count": expected_facet_count,
             "route": route,
             "total_hits": category_total,
+            "reported_total_hits": category_total,
             "records_collected": category_records,
+            "reported_count_delta": category_records - category_total,
+            "count_matches_reported_total": category_records == category_total,
             "unique_job_ids": len(category_ids),
             "category_match_records": category_match_records,
             "facet_count_matches_total_hits": expected_facet_count == category_total,
             "pages": category_pages,
-            "complete": category_records == category_total,
+            "complete": category_records >= category_total,
         })
 
     missing_categories = [
@@ -494,7 +505,19 @@ def crawl_bureau_veritas(
         "jobs": all_jobs,
         "pages": total_pages,
         "total_hits": total_hits_sum,
+        "total_records_collected": sum(item["records_collected"] for item in category_results),
         "unique_jobs": len(all_jobs),
+        "count_discrepancies": [
+            {
+                "name": item["name"],
+                "reported_total_hits": item["reported_total_hits"],
+                "records_collected": item["records_collected"],
+                "delta": item["reported_count_delta"],
+                "unique_job_ids": item["unique_job_ids"],
+                "category_match_records": item["category_match_records"],
+            }
+            for item in category_results if not item["count_matches_reported_total"]
+        ],
         "categories": category_results,
         "detail_saved": detail_saved,
         "detail_missing": detail_missing,
