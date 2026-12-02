@@ -63,113 +63,49 @@ def _category_key(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", (value or "").casefold())
 
 
-def _select_all_categories(page: Any) -> tuple[list[str], str]:
-    """Select every category through the real UI so Phenom updates its state."""
-    facet_selector = (
-        'input[data-ph-at-id="facet-checkbox"]'
-        '[data-ph-at-facetkey="facet-category"]'
-    )
-    page.wait_for_function(
-        """() => Array.from(document.querySelectorAll(
-          'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
-        )).some(box => {
-          const label = box.closest('label');
-          return !!(label && label.getClientRects().length &&
-            getComputedStyle(label).visibility !== 'hidden' &&
-            getComputedStyle(label).display !== 'none');
-        })""",
-        timeout=DDO_WAIT_MS,
-    )
+def _category_match_key(value: str) -> str:
+    # The URL map omits the word "and" in several keys while the visible facet
+    # names include it (for example, "Legal and Compliance").
+    without_and = re.sub(r"\\band\\b", " ", value or "", flags=re.IGNORECASE)
+    return _category_key(without_and)
 
-    # Clear any category inherited from the category landing page. Find the
-    # visible custom control: the portal may render hidden duplicate widgets.
-    clear_all = page.locator('[data-ph-at-id="clear-all-facet-tags-link"]')
-    clear_clicked = False
-    for clear_index in range(clear_all.count()):
-        candidate = clear_all.nth(clear_index)
-        if candidate.is_visible():
-            candidate.click(timeout=DDO_WAIT_MS)
-            clear_clicked = True
-            break
-    if clear_clicked:
-        page.wait_for_function(
-            """() => {
-              const boxes = Array.from(document.querySelectorAll(
-                'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
-              ));
-              const tags = Array.from(document.querySelectorAll(
-                '[data-ph-at-id="tag-category-link"]'
-              ));
-              return boxes.length > 0 && boxes.every(box => !box.checked) && tags.length === 0;
-            }""",
-            timeout=DDO_WAIT_MS,
-        )
 
-    names = page.locator(facet_selector).evaluate_all(
-        "(els) => els.map(el => (el.getAttribute('data-ph-at-text') || '').trim()).filter(Boolean)"
-    )
-    names = list(dict.fromkeys(names))
-    if not names:
-        raise RuntimeError("Bureau Veritas category checkboxes were not rendered.")
-
-    for name in names:
-        # Resolve the *visible* copy of this category. Phenom may render
-        # multiple responsive copies of the same facet; the first input can be
-        # display:none even though a visible desktop label exists.
-        click_result = page.evaluate("""(name) => {
-          const boxes = Array.from(document.querySelectorAll(
-            'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
-          )).filter(el => (el.getAttribute('data-ph-at-text') || '').trim() === name);
-          const box = boxes.find(el => {
-            const label = el.closest('label');
-            if (!label || !label.getClientRects().length) return false;
-            const style = getComputedStyle(label);
-            return style.visibility !== 'hidden' && style.display !== 'none';
-          });
-          if (!box) return {ok:false, reason:'no visible label'};
-          if (!box.checked) {
-            const label = box.closest('label');
-            label.scrollIntoView({block:'center', inline:'nearest'});
-            label.click();
-          }
-          return {ok:true, checked:box.checked};
-        }""", name)
-        if not click_result or not click_result.get("ok"):
-            raise RuntimeError(
-                f"Could not find a visible Bureau Veritas category label for {name!r}: "
-                f"{click_result!r}"
-            )
-        page.wait_for_function(
-            """(name) => {
-              const boxes = Array.from(document.querySelectorAll(
-                'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
-              ));
-              const box = boxes.find(el => (el.getAttribute('data-ph-at-text') || '').trim() === name);
-              const tags = Array.from(document.querySelectorAll(
-                '[data-ph-at-id="tag-category-link"]'
-              ));
-              return !!(box && box.checked && tags.some(tag => tag.getAttribute('data-ph-at-text') === name));
-            }""",
-            arg=name,
-            timeout=DDO_WAIT_MS,
-        )
-
-    state = page.evaluate("""() => {
-      const raw = window.phApp && window.phApp.sessionParams &&
-        window.phApp.sessionParams.selected_fields;
-      if (!raw) return null;
-      try { return JSON.parse(decodeURIComponent(raw)); }
-      catch (_) { try { return JSON.parse(raw); } catch (_) { return null; } }
+def _category_routes(page: Any, categories: list[str]) -> dict[str, str]:
+    rows = page.evaluate("""() => {
+      const map = window.phApp && window.phApp.categoryUrlMap || {};
+      return Object.entries(map).map(([key, path]) => ({
+        key: key.replace(/^BVYBVZGB_/, ''),
+        path: String(path || '')
+      })).filter(item => item.path);
     }""")
-    selected = (state or {}).get("category") or []
-    selected_keys = {_category_key(str(value)) for value in selected}
-    missing = [name for name in names if _category_key(name) not in selected_keys]
+    lookup: dict[str, str] = {}
+    for row in rows or []:
+        lookup.setdefault(_category_match_key(row.get("key", "")), row.get("path", ""))
+
+    routes: dict[str, str] = {}
+    missing: list[str] = []
+    for name in categories:
+        path = lookup.get(_category_match_key(name))
+        if path:
+            routes[name] = path
+        else:
+            missing.append(name)
     if missing:
         raise RuntimeError(
-            "The Phenom UI showed categories as selected but sessionParams did not "
-            f"contain them. Missing: {missing}; selected_fields={state!r}"
+            "The Phenom categoryUrlMap has no dedicated route for these live facets: "
+            f"{missing}. Available map keys: {[row.get('key') for row in rows or []]}"
         )
-    return names, json.dumps({"category": selected}, ensure_ascii=False, separators=(",", ":"))
+    return routes
+
+
+def _category_page_url(base_url: str, relative_path: str, offset: int) -> str:
+    parts = urlsplit(base_url)
+    locale_root = parts.path.split("/c/", 1)[0].rstrip("/") + "/"
+    root = f"{parts.scheme}://{parts.netloc}{locale_root}"
+    path = root + relative_path.lstrip("/")
+    if offset <= 0:
+        return path
+    return path + "?" + urlencode({"from": str(offset), "s": "1"})
 
 
 def _job_url(job: dict) -> str:
@@ -250,170 +186,232 @@ def crawl_bureau_veritas(
     expected_categories: list[str] | None = None,
     max_pages: int = 10000,
 ) -> dict:
-    """Collect all category-selected results from Phenom's embedded DDO payload."""
+    """Collect all Bureau Veritas vacancies by crawling each Phenom category route.
+
+    This deliberately avoids interacting with custom checkbox controls. The
+    captured source exposes a stable categoryUrlMap, so each category can be
+    crawled independently and the resulting jobs merged by requisition ID.
+    """
     expected_categories = expected_categories or []
-    # Learning playbooks contain accidental category toggles. Never replay them.
     base_url = CATEGORY_PAGE
     page.goto(base_url, wait_until="commit", timeout=60000)
     page.wait_for_function(
         "() => !!(window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch && window.phApp.ddo.eagerLoadRefineSearch.data && Array.isArray(window.phApp.ddo.eagerLoadRefineSearch.data.jobs))",
         timeout=DDO_WAIT_MS,
     )
-    # The DDO payload and the Aurelia facet widget hydrate independently.
-    # A successful DDO response does not mean the checkbox DOM is ready yet.
     page.wait_for_function(
         """() => document.querySelectorAll(
           'input[data-ph-at-id="facet-checkbox"][data-ph-at-facetkey="facet-category"]'
         ).length > 0""",
         timeout=DDO_WAIT_MS,
     )
-    initial = _read_page_payload(page)
-    live_categories = [item["name"] for item in initial.get("categories", []) if item.get("name")]
-    if not live_categories:
-        raise RuntimeError(
-            "Bureau Veritas category checkbox controls appeared but their "
-            "data-ph-at-text attributes were empty; refusing a zero-job success."
-        )
 
-    # Do not synthesize selected_fields and hope the server accepts it. The
-    # Phenom page has an Aurelia-bound checkbox model; select each real facet
-    # in headless Chromium and then reuse the exact state produced by the UI.
-    categories, selected_fields_json = _select_all_categories(page)
-    category_counts = {item["name"]: item.get("count", 0) for item in initial.get("categories", [])}
+    initial = _read_page_payload(page)
+    categories = list(dict.fromkeys(
+        item["name"] for item in initial.get("categories", [])
+        if item.get("name") and int(item.get("count") or 0) > 0
+    ))
+    if not categories:
+        raise RuntimeError("No positive-count Bureau Veritas category facets were detected.")
+
+    category_counts = {
+        item["name"]: int(item.get("count") or 0)
+        for item in initial.get("categories", []) if item.get("name")
+    }
+    category_paths = _category_routes(page, categories)
+
+    # Check that the live portal facets and the project registry have not
+    # silently diverged. The live portal remains authoritative for execution.
+    live_keys = {_category_match_key(name) for name in categories}
+    missing_expected = [
+        name for name in expected_categories if _category_match_key(name) not in live_keys
+    ]
+
     all_jobs: dict[str, dict] = {}
-    total_hits = 0
-    offset = 0
-    pages = 0
-    empty_retries = 0
+    observed_categories: set[str] = set()
+    category_results: list[dict] = []
+    total_hits_sum = 0
+    total_pages = 0
     detail_saved = 0
     detail_missing = 0
-    observed_categories: set[str] = set()
+    page_ceiling = max(1, int(max_pages))
 
-    # For this source, max_pages is a safety ceiling only. The caller's
-    # generic default (100) is too low for a full global vacancy inventory.
-    page_ceiling = max(100000, int(max_pages))
-    while pages < page_ceiling:
-        url = _page_url(base_url, offset, categories)
-        # Replace the helper's JSON with the exact category selection produced
-        # by the page's own checkbox handlers.
-        parts = urlsplit(url)
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
-        query["selected_fields"] = selected_fields_json
-        url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
-        previous_first_id = None
-        if page.url != url:
-            previous_first_id = page.evaluate("""() => {
-              const jobs = window.phApp && window.phApp.ddo &&
-                window.phApp.ddo.eagerLoadRefineSearch &&
-                window.phApp.ddo.eagerLoadRefineSearch.data &&
-                window.phApp.ddo.eagerLoadRefineSearch.data.jobs;
-              const first = Array.isArray(jobs) ? jobs[0] : null;
-              return first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;
-            }""")
-            page.goto(url, wait_until="commit", timeout=60000)
-        # Phenom's sessionParams.from is not consistently refreshed by a
-        # direct query-string navigation. Wait for the requested URL offset
-        # AND a changed first-record ID so a stale DDO payload cannot pass.
-        page.wait_for_function(
-            "(arg) => {"
-            " const expected = arg.expected;"
-            " const previous = arg.previous;"
-            " const requested = new URL(window.location.href).searchParams.get('from') || '0';"
-            " const ddo = window.phApp && window.phApp.ddo && window.phApp.ddo.eagerLoadRefineSearch;"
-            " const jobs = ddo && ddo.data && ddo.data.jobs;"
-            " const first = Array.isArray(jobs) && jobs.length ? jobs[0] : null;"
-            " const firstId = first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;"
-            " return String(requested) === String(expected) && !!(ddo && ddo.status === 200 && Array.isArray(jobs))"
-            " && (expected === 0 || firstId !== previous);"
-            "}",
-            arg={"expected": offset, "previous": previous_first_id},
-            timeout=DDO_WAIT_MS,
-        )
-        payload = _read_page_payload(page)
-        jobs = payload.get("jobs") or []
-        total_hits = int(payload.get("totalHits") or total_hits)
-        pages += 1
-        if pages == 1 and total_hits <= 0:
-            raise RuntimeError(
-                "Phenom returned totalHits=0 after selecting all category facets; "
-                "check selected_fields URL handling before accepting this run."
-            )
-
-        if not jobs and offset < total_hits and empty_retries < 3:
-            empty_retries += 1
-            page.wait_for_timeout(400 * empty_retries)
-            continue
-        if not jobs:
-            if offset < total_hits:
-                raise RuntimeError(
-                    f"Empty DDO page at offset {offset} while totalHits={total_hits}; "
-                    "stopped rather than silently claiming completeness."
-                )
-            break
+    for category_index, category in enumerate(categories, start=1):
+        route = category_paths[category]
+        category_url = _category_page_url(base_url, route, 0)
+        expected_facet_count = category_counts.get(category, 0)
+        category_offset = 0
+        category_total: int | None = None
+        category_records = 0
+        category_pages = 0
+        category_ids: set[str] = set()
         empty_retries = 0
 
-        batch = []
-        for raw in jobs:
-            raw_categories = [raw.get("category")] + list(raw.get("multi_category") or [])
-            observed_categories.update(
-                _category_key(name) for name in raw_categories if name
+        while True:
+            if category_pages >= page_ceiling:
+                raise RuntimeError(
+                    f"Reached max_pages={page_ceiling} while collecting category "
+                    f"{category!r}; offset={category_offset}, totalHits={category_total}."
+                )
+
+            url = _category_page_url(base_url, route, category_offset)
+            previous_first_id = None
+            if category_offset > 0:
+                previous_first_id = page.evaluate("""() => {
+                  const jobs = window.phApp && window.phApp.ddo &&
+                    window.phApp.ddo.eagerLoadRefineSearch &&
+                    window.phApp.ddo.eagerLoadRefineSearch.data &&
+                    window.phApp.ddo.eagerLoadRefineSearch.data.jobs;
+                  const first = Array.isArray(jobs) ? jobs[0] : null;
+                  return first ? String(first.jobId || first.reqId || first.jobSeqNo || '') : null;
+                }""")
+            page.goto(url, wait_until="commit", timeout=60000)
+            page.wait_for_function(
+                """(arg) => {
+                  const requested = new URL(window.location.href).searchParams.get('from') || '0';
+                  const ddo = window.phApp && window.phApp.ddo &&
+                    window.phApp.ddo.eagerLoadRefineSearch;
+                  const jobs = ddo && ddo.data && ddo.data.jobs;
+                  if (String(requested) !== String(arg.offset) ||
+                      !(ddo && ddo.status === 200 && Array.isArray(jobs))) return false;
+                  if (arg.offset === 0 || !jobs.length) return true;
+                  const first = jobs[0];
+                  const firstId = String(first.jobId || first.reqId || first.jobSeqNo || '');
+                  return firstId !== arg.previous;
+                }""",
+                arg={"offset": category_offset, "previous": previous_first_id},
+                timeout=DDO_WAIT_MS,
             )
-            listing, detail = _normalize(raw)
-            key = listing.get("job_id") or listing.get("url")
-            if not key:
+
+            payload = _read_page_payload(page)
+            jobs = payload.get("jobs") or []
+            if category_total is None:
+                category_total = int(payload.get("totalHits") or 0)
+                total_hits_sum += category_total
+                if category_total <= 0:
+                    raise RuntimeError(
+                        f"Category route {category!r} returned totalHits=0, "
+                        f"although its facet count is {expected_facet_count}."
+                    )
+                print(
+                    f"[Bureau Veritas] category {category_index}/{len(categories)} "
+                    f"{category} | facet count {expected_facet_count} | "
+                    f"route reports {category_total}"
+                )
+
+            category_pages += 1
+            total_pages += 1
+
+            if not jobs and category_offset < category_total and empty_retries < 3:
+                empty_retries += 1
+                page.wait_for_timeout(350 * empty_retries)
                 continue
-            all_jobs[key] = listing
-            if listing.get("url"):
-                storage.save_job_detail(detail, company, listing_job=listing)
-                if detail["description_text"]:
-                    detail_saved += 1
+            if not jobs:
+                if category_offset < category_total:
+                    raise RuntimeError(
+                        f"Empty page for category {category!r} at offset "
+                        f"{category_offset}, while totalHits={category_total}."
+                    )
+                break
+
+            empty_retries = 0
+            category_records += len(jobs)
+            new_batch: list[dict] = []
+            observation_batch: list[dict] = []
+
+            for raw in jobs:
+                raw_categories = [raw.get("category")] + list(raw.get("multi_category") or [])
+                observed_categories.update(
+                    _category_match_key(str(name)) for name in raw_categories if name
+                )
+                listing, detail = _normalize(raw)
+                job_id = str(listing.get("job_id") or "").strip()
+                key = job_id or listing.get("url")
+                if not key:
+                    continue
+                if job_id:
+                    category_ids.add(job_id)
+
+                if key not in all_jobs:
+                    all_jobs[key] = listing
+                    new_batch.append(listing)
+                    if listing.get("url"):
+                        saved = storage.save_job_detail(detail, company, listing_job=listing)
+                        if detail["description_text"]:
+                            if saved:
+                                detail_saved += 1
+                        else:
+                            detail_missing += 1
                 else:
-                    detail_missing += 1
-            batch.append(listing)
+                    # Keep the most informative record if the same requisition
+                    # is present in multiple category routes.
+                    existing = all_jobs[key]
+                    if not existing.get("description_raw") and listing.get("description_raw"):
+                        all_jobs[key] = listing
 
-        storage.save_jobs(batch, page.url)
-        storage.save_job_observations(
-            [{"url": row["url"], **row} for row in batch if row.get("url")],
-            page.url,
-            datetime.now(timezone.utc).isoformat(),
-        )
-        print(
-            f"[Bureau Veritas] page {pages} | offset {offset} | "
-            f"{len(jobs)} records | {len(all_jobs)} unique / {total_hits} reported"
-        )
-        offset += len(jobs)
-        if offset >= total_hits:
-            break
+                if listing.get("url"):
+                    observation_batch.append({"url": listing["url"], **listing})
 
-    if total_hits and len(all_jobs) < total_hits:
-        raise RuntimeError(
-            f"Incomplete Bureau Veritas crawl: collected {len(all_jobs)} unique jobs "
-            f"but Phenom reported {total_hits}. Pages={pages}, next offset={offset}."
-        )
+            if new_batch:
+                storage.save_jobs(new_batch, page.url)
+            if observation_batch:
+                storage.save_job_observations(
+                    observation_batch,
+                    page.url,
+                    datetime.now(timezone.utc).isoformat(),
+                )
+
+            print(
+                f"[Bureau Veritas] {category} | page {category_pages} "
+                f"| offset {category_offset} | {len(jobs)} records "
+                f"| {len(all_jobs)} global unique jobs / {category_total} in category"
+            )
+            category_offset += len(jobs)
+            if category_offset >= category_total:
+                break
+
+        if category_records != category_total:
+            raise RuntimeError(
+                f"Incomplete category crawl for {category!r}: received "
+                f"{category_records}/{category_total} records across {category_pages} pages."
+            )
+
+        category_results.append({
+            "name": category,
+            "facet_count": expected_facet_count,
+            "route": route,
+            "total_hits": category_total,
+            "records_collected": category_records,
+            "unique_job_ids": len(category_ids),
+            "pages": category_pages,
+            "complete": category_records == category_total,
+        })
 
     missing_categories = [
-        name for name in categories
-        if int(category_counts.get(name) or 0) > 0
-        and _category_key(name) not in observed_categories
+        item["name"] for item in category_results
+        if item["facet_count"] > 0 and item["records_collected"] <= 0
     ]
-    if missing_categories:
+    if missing_categories or missing_expected:
         raise RuntimeError(
-            "The all-category filter did not produce jobs from every positive-count facet. "
-            f"Missing categories: {missing_categories}. The run is not marked complete."
+            "Bureau Veritas category coverage verification failed. "
+            f"No records for categories: {missing_categories}; "
+            f"expected facets missing from live page: {missing_expected}."
         )
 
     return {
         "jobs": all_jobs,
-        "pages": pages,
-        "total_hits": total_hits,
-        "categories": [{"name": name, "count": category_counts.get(name)} for name in categories],
+        "pages": total_pages,
+        "total_hits": total_hits_sum,
+        "unique_jobs": len(all_jobs),
+        "categories": category_results,
         "detail_saved": detail_saved,
         "detail_missing": detail_missing,
         "category_coverage": {
             "selected_categories": len(categories),
-            "categories_with_jobs": len(observed_categories),
+            "categories_with_jobs": sum(1 for item in category_results if item["records_collected"] > 0),
             "missing_categories": missing_categories,
+            "missing_expected_categories": missing_expected,
         },
-        "category_selection_mode": "all live category checkboxes selected in headless browser; exact Phenom selected_fields reused",
-        "complete": bool(total_hits == len(all_jobs)),
+        "category_selection_mode": "direct Phenom categoryUrlMap routes; no checkbox interaction",
+        "complete": bool(category_results) and all(item["complete"] for item in category_results),
     }
