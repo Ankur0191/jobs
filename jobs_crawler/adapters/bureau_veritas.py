@@ -106,7 +106,12 @@ def _select_all_categories(page: Any) -> tuple[list[str], str]:
         )
         checkbox = page.locator(selector).first
         if not checkbox.is_checked():
-            checkbox.check(timeout=DDO_WAIT_MS)
+            # Phenom visually hides the native checkbox and draws its own
+            # custom control. Click the associated visible label instead of
+            # Locator.check(), which requires the hidden input to be visible.
+            label = checkbox.locator("xpath=ancestor::label[1]")
+            label.scroll_into_view_if_needed(timeout=DDO_WAIT_MS)
+            label.click(timeout=DDO_WAIT_MS)
         page.wait_for_function(
             """(name) => {
               const boxes = Array.from(document.querySelectorAll(
