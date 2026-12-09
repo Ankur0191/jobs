@@ -45,7 +45,7 @@ jobs:
       - name: Live read-only browser probe
         if: inputs.live_probe || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-probe]'))
         env:
-          PROBE_SITES: ${{ github.event_name == 'push' && 'tuv_sud tuv_rheinland mistrasgroup applus_na kiwa cotecna' || '' }}
+          PROBE_SITES: ${{ github.event_name == 'push' && 'mistrasgroup' || '' }}
         run: python -u -m jobs_crawler.probe
   staging:
     if: github.event_name == 'workflow_dispatch' && inputs.staging
