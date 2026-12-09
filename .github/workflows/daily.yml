@@ -28,6 +28,43 @@ jobs:
         run: |
           echo "SUPABASE_URL configured = $HAS_URL"
           echo "SUPABASE_SERVICE_ROLE_KEY configured = $HAS_KEY"
+      - name: One-time production schema check (GET only, zero rows)
+        if: github.event.before == '7e5181ee61a300733fba97578750539fa0da8cdb'
+        env:
+          URL: ${{ secrets.SUPABASE_URL }}
+          KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python3 -I - <<'PYTHON'
+          import json, os, re, urllib.request, urllib.error
+          url = os.environ['URL'].rstrip('/')
+          key = os.environ['KEY']
+          if not re.fullmatch(r'https://[a-z0-9]{20}\.supabase\.co', url) or not key:
+              raise SystemExit('Unexpected project URL or missing credentials')
+          class Direct(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+          opener = urllib.request.build_opener(Direct)
+          headers = {'apikey': key}
+          if not key.startswith('sb_secret_'):
+              headers['Authorization'] = 'Bearer ' + key
+          expected = {'hiring_jobs': 'id,organization_id,competitor_id,source_type,external_job_id,title,canonical_url,company_name,company_verified,description,location,posted_text,posted_at,employment_type,first_seen_at,last_seen_at,last_changed_at,is_active,content_hash,raw_data,department,job_category,city,country,source_url,source_portal', 'career_jobs': 'id,career_source_id,organization_id,company_table,company_id,company_refs,company_name,company_domain,source_type,external_job_id,title,canonical_url,description,location,posted_at,employment_type,work_arrangement,department,seniority,first_seen_at,last_seen_at,last_changed_at,is_active,content_hash,raw_data', 'competitors': 'id,organization_id,slug,name,domain,careers_url,website', 'career_sources': 'id,organization_id,company_id,company_table,source_type,source_url,company_domain,company_refs,company_name,homepage_url,discovery_url,status,next_refresh_at,metadata,last_checked_at,updated_at'}
+          failed = False
+          for table, fields in expected.items():
+              request = urllib.request.Request(url + '/rest/v1/' + table + '?limit=0&select=' + fields,
+                                               headers=headers, method='GET')
+              try:
+                  with opener.open(request, timeout=15) as response:
+                      if json.load(response) != []:
+                          raise SystemExit('Expected zero rows')
+                  print(table, 'selected columns OK', len(fields.split(',')))
+              except urllib.error.HTTPError as e:
+                  print(table, 'HTTP', e.code)
+                  failed = True
+              except Exception:
+                  raise SystemExit('API unavailable')
+          if failed:
+              raise SystemExit('Review schema or API access')
+          PYTHON
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -57,5 +94,5 @@ jobs:
         env:
           CRAWL_CHANNEL: chrome
           STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}
