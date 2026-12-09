@@ -11,7 +11,7 @@ def respond(route):
           <a class="jobTitle-link" href="/job/a">Engineer</a></td></tr></table>
           <nav><a href="/two">2</a></nav>""",
         "two": '<a class="jobTitle-link" href="/job/b">Scientist</a>',
-        "a": '<div class="jobdescription">Design systems</div>',
+        "a": '<div class="jobdescription">Design systems and maintain the quality management platform. Review engineering specifications and support testing.</div>',
         "b": """<script type="application/ld+json">
           {"@type":"JobPosting","title":"Scientist","description":"Run experiments"}
           </script>""",
@@ -42,7 +42,7 @@ with sync_playwright() as pw:
         if path == "one":
             for row in rows:
                 enrich(page, row, cfg)
-            assert [r["description_raw"] for r in rows] == ["Design systems", "Run experiments"]
+            assert [r["description_raw"] for r in rows] == ["Design systems and maintain the quality management platform. Review engineering specifications and support testing.", "Run experiments"]
         print("PASS:", portal, len(rows))
     browser.close()
 
