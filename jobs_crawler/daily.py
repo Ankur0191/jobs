@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from playwright.sync_api import sync_playwright
 
 from . import supabase_sync as db
-from .adapters.board import cards, canonical, enrich, visit
+from .adapters.board import cards, canonical, enrich, visit, portal_config
 from .registry import SITES, normalize_site_key
 from .replay import replay_site
 from .storage import normalize_job
@@ -63,7 +63,7 @@ def config_for(company):
     canonical(url or "")
     return {**base, "key": key, "company": company["name"], "start_url": url,
             "adapter": key if special else "board", "portal": base.get("portal", "website"),
-            "links": opts.get("links"), "next": opts.get("next")}
+            **({} if special else portal_config(url, opts))}
 
 
 def prepare(raw):
@@ -113,10 +113,14 @@ def bootstrap(client, cid, source, candidates):
 
 def process(client, company, cfg, rows, detail, stats):
     cid = company["id"]
+    rows = list(rows)  # finish pagination and verify counts before touching Supabase
+    if not rows:
+        raise RuntimeError("No verified listings")
     source = db._get_or_create_career_source(client, cfg, company)
     known = {r["external_job_id"]: r["fingerprint"] for r in pages(
         client, f"crawl_versions?competitor_id=eq.{cid}&select=external_job_id,fingerprint&order=external_job_id")}
     seen = set()
+    pending = []
     stream = iter(rows)
     while chunk := list(islice(stream, 40)):
         batch = []
@@ -153,11 +157,12 @@ def process(client, company, cfg, rows, detail, stats):
             except Exception as exc:
                 stats["failed"] += 1
                 print("Rejected listing", type(exc).__name__)
-        if batch:
-            retry(client.request, "POST", "rpc/commit_job_batch", {"batch": batch})
-            stats["written"] += len(batch)
+        pending.extend(batch)
     if not seen or stats["failed"]:
         raise RuntimeError("Empty or partial crawl")
+    for batch in db._chunks(pending, 40):
+        retry(client.request, "POST", "rpc/commit_job_batch", {"batch": batch})
+        stats["written"] += len(batch)
 
 
 def crawl(client, company, stats):
@@ -165,24 +170,26 @@ def crawl(client, company, stats):
     key = cfg["key"]
     if cfg["adapter"] != "board":
         collected = []
-        replay_site(key, cfg["start_url"], skip_details=True, on_listings=collected.extend)
+        replay_site(key, cfg["start_url"], headless=True, skip_details=True, on_listings=collected.extend)
         rows = [normalize_job(r, company["name"], cfg["start_url"]) for r in collected]
         if key == "bureau_veritas":
             return process(client, company, cfg, rows, None, stats)
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=False)
+        browser = pw.chromium.launch(headless=True, channel=os.getenv("CRAWL_CHANNEL"))
         context = browser.new_context()
         page = context.new_page()
         if key == "sgs":
             def detail(row):
                 visit(page, row["job_url"])
                 row["description_raw"] = page.locator(
-                    '[itemprop="description"],#st-jobDescription,.job-description,main'
+                    '[itemprop="description"],#st-jobDescription,.job-description'
                 ).first.inner_text(timeout=10000)
         else:
+            if not cfg.get("links") or not (cfg.get("terminal") or cfg.get("total")):
+                raise RuntimeError("Board requires verified selectors and terminal evidence")
             rows = cards(context.new_page(), cfg)
             def detail(row):
-                enrich(page, row)
+                enrich(page, row, cfg)
         process(client, company, cfg, rows, detail, stats)
         browser.close()
 
@@ -192,7 +199,11 @@ def main():
     if not (os.getenv("SUPABASE_URL") or os.getenv("TICRIVALMAP_SUPABASE_URL")):
         raise RuntimeError("Explicit Supabase URL required")
     client = db._client()
-    companies = list(active(client))
+    run_sources(client, list(active(client)))
+
+
+def run_sources(client, companies):
+    results = {}
     failures = 0
     for company in companies:
         run = str(uuid.uuid4())
@@ -202,6 +213,7 @@ def main():
             client.insert_one("crawl_history", dict(run_id=run, competitor_id=company["id"], status="running"))
             crawl(client, company, stats)
             status = "complete"
+            results[company["slug"]] = stats
         except Exception as exc:
             stats["error"] = type(exc).__name__
             failures += 1
@@ -213,6 +225,7 @@ def main():
         print(company["slug"], status, stats, flush=True)
     if failures or not companies:
         raise SystemExit(1)
+    return results
 
 
 if __name__ == "__main__":
