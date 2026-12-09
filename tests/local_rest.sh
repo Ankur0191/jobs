@@ -16,3 +16,10 @@ curl --retry 12 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127
 for phase in initial repeat change; do
   python -m tests.persistence "$phase"
 done
+if [[ "${LOCAL_LIVE_SAMPLE:-false}" == true ]]; then
+  failed=0
+  for phase in initial repeat; do
+    python -m tests.live_persistence "$phase" || failed=1
+  done
+  exit "$failed"
+fi
