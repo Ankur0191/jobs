@@ -2,7 +2,7 @@ name: Hiring validation
 on:
   push:
     branches: [rivalmap/daily-discovery]
-    paths: [.github/workflows/daily.yml]
+    paths: [.github/workflows/daily.yml, jobs_crawler/probe.py]
   workflow_dispatch:
     inputs:
       staging:
@@ -38,6 +38,9 @@ jobs:
           set -o pipefail
           awk '/daily.sql$/ {system("cat schemas/daily.sql"); next} {print}' tests/postgres.sql |
             sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiring_fixture
+      - name: Live read-only browser probe
+        if: github.event_name == 'push'
+        run: python -u -m jobs_crawler.probe
   staging:
     if: github.event_name == 'workflow_dispatch' && inputs.staging
     needs: validate
