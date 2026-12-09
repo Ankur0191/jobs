@@ -1,0 +1,36 @@
+name: Daily hiring discovery
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  workflow_dispatch:
+    inputs:
+      live:
+        description: Write to configured Supabase
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: hiring-discovery
+  cancel-in-progress: false
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m playwright install --with-deps chromium --no-shell
+      - run: xvfb-run -a python -m tests.smoke
+      - if: github.event_name == 'schedule' || inputs.live
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: xvfb-run -a python -u -m jobs_crawler.daily
