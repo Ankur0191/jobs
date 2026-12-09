@@ -40,9 +40,9 @@ def pages(client, query):
 
 
 def active(client):
-    for company in pages(client, "competitors?select=*&order=id"):
+    for company in pages(client, "competitors?select=id,organization_id,slug,name,domain,website,careers_url,status,is_tracked,crawl_options&order=id"):
         options = company.get("crawl_options") or {}
-        if options.get("enabled", True) is not True:
+        if company.get("is_tracked", True) is not True or options.get("enabled", True) is not True:
             continue
         if any(company.get(k, True) is not True for k in ("active", "is_active")):
             continue
