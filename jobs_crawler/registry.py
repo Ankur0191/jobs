@@ -38,7 +38,7 @@ SITES = {
         "start_url": SGS_URL,
         "adapter": "sgs",
         "portal": "smartrecruiters",
-        "playbook_required": True,
+        "playbook_required": False,
         "notes": "SGS custom accordion adapter: open each department and exhaust Show more before moving on.",
     },
     "bureau_veritas": {
@@ -47,7 +47,7 @@ SITES = {
         "start_url": BUREAU_VERITAS_URL,
         "adapter": "bureau_veritas",
         "portal": "phenom",
-        "playbook_required": True,
+        "playbook_required": False,
         "notes": "Record all 20 department filters, select/apply each required category, and demonstrate pagination.",
         "reference_categories": [
             {"name": "Audit / Certification", "count": 142},
