@@ -11,6 +11,7 @@ from playwright.sync_api import sync_playwright
 
 from . import supabase_sync as db
 from .adapters.board import cards, canonical, enrich, visit, portal_config
+from .adapters.routes import ROUTES, route, verified_cards
 from .registry import SITES, normalize_site_key
 from .replay import replay_site
 from .storage import normalize_job
@@ -59,9 +60,12 @@ def config_for(company):
     opts = company.get("crawl_options") or {}
     special = key in ("sgs", "bureau_veritas")
     url = opts.get("url") or (base.get("start_url") if special else None)
+    if key in ROUTES and not special and not url:
+        url, links, more = route(key)
+        opts = {"links": links, "next": more, **opts}
     url = url or company.get("careers_url") or base.get("start_url")
     canonical(url or "")
-    return {**base, "key": key, "company": company["name"], "start_url": url,
+    return {**base, "reviewed_route": key in ROUTES and not (company.get("crawl_options") or {}).get("url"), "key": key, "company": company["name"], "start_url": url,
             "adapter": key if special else "board", "portal": base.get("portal", "website"),
             **({} if special else portal_config(url, opts))}
 
@@ -185,9 +189,12 @@ def crawl(client, company, stats):
                     '[itemprop="description"],#st-jobDescription,.job-description'
                 ).first.inner_text(timeout=10000)
         else:
-            if not cfg.get("links") or not (cfg.get("terminal") or cfg.get("total")):
+            if cfg.get("reviewed_route"):
+                rows = verified_cards(context.new_page(), key)
+            elif not cfg.get("links") or not (cfg.get("terminal") or cfg.get("total")):
                 raise RuntimeError("Board requires verified selectors and terminal evidence")
-            rows = cards(context.new_page(), cfg)
+            else:
+                rows = cards(context.new_page(), cfg)
             def detail(row):
                 enrich(page, row, cfg)
         process(client, company, cfg, rows, detail, stats)
