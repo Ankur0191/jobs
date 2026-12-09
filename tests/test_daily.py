@@ -69,7 +69,7 @@ class Daily(unittest.TestCase):
 
     def test_dynamic(self):
         client = Mock()
-        client.get.side_effect = [[company("new-co")], [dict(company("off"), is_active=False)], []]
+        client.get.side_effect = [[company("new-co")], [dict(company("off"), is_active=False), dict(company("untracked"), is_tracked=False), dict(company("inactive"), status="inactive")], []]
         configs = [daily.config_for(c) for c in daily.active(client)]
         self.assertEqual([c["key"] for c in configs], ["new_co"])
         self.assertEqual(configs[0]["adapter"], "board")
