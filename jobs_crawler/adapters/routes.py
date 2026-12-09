@@ -4,10 +4,11 @@ from ..registry import SITES
 ROUTES = {
     "dekra": ("", "a.jobTitle-link", ".pagination a[title*='Next'], .pagination li.active + li a, a[rel=next]"),
     "tuv_sud": ("", "a.jobCardTitle", "button[aria-label='Go to next page']"),
-    "dnv": ("", "a[href*='/job-search/']", "a.c-pagination__link[aria-label*='next' i],a.c-pagination__link:text-is('2')"),
-    "tuv_rheinland": ("https://jobs.tuv.com/en", "a[href*='/job/'],a[href*='/jobs/'],a[href*='/offer/'],a[href*='/stellenangebot/']", "[aria-label='Next'],a[rel=next]"),
+    "dnv": ("", "a[href*='/job-search/']", "a.c-pagination__link[aria-label*='next' i],a.c-pagination__link:text-is('{page}')"),
+    "tuv_rheinland": ("https://jobs.tuv.com/en", "a[href*='/en/job/']", "button:has-text('Load more'),a:has-text('Load more')"),
     "kiwa": ("", "a.link-list-item__link", "button:has-text('Load more')"),
     "cotecna": ("", "a.card-job-anchor", ""),
+    "applus_na": ("https://careers-applusna.icims.com/jobs/search?ss=1&in_iframe=1", "a.iCIMS_Anchor[href*='/jobs/'],.iCIMS_JobsTable a[href*='/jobs/']", "a[title*='Next']"),
     "applus": ("https://applus.wd3.myworkdayjobs.com/applus_careers", "a[data-automation-id=jobTitle]", "button[aria-label='Next'],button[data-uxi-widget-type=nextButton]"),
     "intertek": ("https://hcog.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/jobs", "a[href*='/job/']", "button:has-text('Load More'),a[rel=next]"),
     "mistrasgroup": ("https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/", "a[href*='OpportunityDetail']", "button:has-text('Show more'),a:has-text('Load more'),button:has-text('Load more')"),
@@ -19,3 +20,110 @@ ROUTES = {
 def route(key):
     url, links, more = ROUTES[key]
     return url or SITES[key]["start_url"], links, more
+
+
+# Counts are extracted from the results panel text, never from global page numbers.
+TOTAL = {
+    "dekra": r"Results\s+[\d,]+\s*[-–]\s*[\d,]+\s+of\s+([\d,]+)",
+    "dnv": r"([\d,]+) jobs found",
+    "tuv_sud": r"of ([\d,]+) results",
+    "tuv_rheinland": r"Load more\s*\(\d+ of ([\d,]+)",
+    "intertek": r"([\d,]+) open jobs",
+    "kiwa": r"Showing \d+ of ([\d,]+)",
+    "bureau_veritas": r"([\d,]+) jobs\b",
+    "mistrasgroup": r"(?:of |showing )([\d,]+) (?:opportunities|jobs)",
+    "applus": r"([\d,]+) jobs found",
+    "applus_na": r"of ([\d,]+) (?:jobs|results)",
+}
+
+EXTRACT = r"""(links,key) => links.map(a=>{
+ const c=a.closest('tr,article,li,.job-card,.job-list-item,.ais-Hits-item,.iCIMS_JobListingRow') || a.parentElement?.parentElement || a;
+ const headings={tuv_rheinland:'p.text-primary',dnv:'h3',intertek:'.job-tile__title,.job-list-item__title,h2,h3,[data-qa=jobTitle]',sgs:'h4',applus_na:'h3'};
+ const title=(key==='tuv_rheinland'||key==='sgs'?a:c).querySelector(headings[key]||'.unused-heading')?.innerText
+   || a.innerText || a.getAttribute('aria-label') || a.textContent || (key==='intertek'?c.innerText:'');
+ return {job_url:a.href,title:title?.trim().split('\n')[0],
+ location:c.querySelector('.location,.jobLocation,[itemprop=addressLocality],[data-testid=jobCardLocation],.job-tile__location')?.innerText || (key==='dnv'?c.querySelector('dd')?.innerText:null),
+ posted_date:c.querySelector('time')?.dateTime,revision:c.getAttribute('data-updated-at')};
+})"""
+
+
+def dismiss(page):
+    for selector in ("#CybotCookiebotDialogBodyButtonDecline", "#onetrust-reject-all-handler",
+                     "#cookie-reject", "button:text-is('Reject All')", "button:text-is('Only necessary')",
+                     "button:text-is('Reject all cookies')", "button:text-is('Deny')",
+                     "button:text-is('Decline')", "button:text-is('Required Cookies Only')"):
+        button = page.locator(selector).first
+        if button.is_visible():
+            try:
+                button.click(timeout=1800)
+            except Exception:
+                continue
+            return
+
+
+def discover(page, key, report, limit=100):
+    import re
+    from urllib.parse import parse_qsl, urlencode, urlsplit
+    from .board import canonical
+    url, selector, more = route(key)
+    response = page.goto(url, wait_until="domcontentloaded", timeout=24000)
+    report["http"] = response.status if response else 0
+    if not response or not response.ok:
+        raise RuntimeError("Board HTTP " + str(report["http"]))
+    links = page.locator(selector)
+    links.first.wait_for(state="attached", timeout=14000)
+    page.wait_for_timeout(1300)
+    dismiss(page)
+    body = page.locator("body").inner_text()
+    match = re.search(TOTAL[key], body, flags=re.I) if key in TOTAL else None
+    expected = int(match[1].replace(",", "")) if match else None
+    report.update(expected=expected, pages=[], complete=False)
+    seen = set()
+    for index in range(limit):
+        raw = links.evaluate_all(EXTRACT, key)
+        new = {}
+        for row in raw:
+            if not row["title"] or row["title"].lower() in ("view job","apply","job title","view details"):
+                continue
+            row["job_url"] = canonical(row["job_url"])
+            if row["job_url"] not in seen:
+                new[row["job_url"]] = row
+        if not new:
+            raise RuntimeError("No fresh titled cards")
+        seen.update(new)
+        report["pages"].append(len(new))
+        yield from new.values()
+        if expected is not None and len(seen) >= expected:
+            report["complete"] = len(seen) == expected
+            return
+        if index+1 == limit or not more:
+            return
+        page.wait_for_timeout(650)
+        if key == "tuv_sud":
+            u = urlsplit(url)
+            params = dict(parse_qsl(u.query))
+            params["pageNumber"] = str(index+1)
+            response = page.goto(u._replace(query=urlencode(params)).geturl(), wait_until="domcontentloaded", timeout=20000)
+            if not response or not response.ok:
+                raise RuntimeError("Page navigation failed")
+        else:
+            control = page.locator(more.format(page=index+2)).first
+            if control.is_visible() and control.is_enabled():
+                dismiss(page)
+                control.click(timeout=4000)
+            elif key in ("intertek", "mistrasgroup", "sgs"):
+                links.last.scroll_into_view_if_needed(timeout=3000)
+                page.evaluate("scrollTo(0,document.body.scrollHeight)")
+            else:
+                return
+        page.wait_for_function("([s,old])=>[...document.querySelectorAll(s)].some(a=>!old.includes(a.href))",
+                               arg=[selector,[r["job_url"] for r in raw]], timeout=8500)
+        page.wait_for_timeout(500)
+
+
+def verified_cards(page, key):
+    report = {}
+    rows = list(discover(page, key, report))
+    if not report["complete"]:
+        raise RuntimeError(f"Unverified {key} results: {len(rows)} of {report.get('expected')}")
+    return rows
