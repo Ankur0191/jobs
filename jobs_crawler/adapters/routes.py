@@ -39,7 +39,18 @@ TOTAL = {
 EXTRACT = r"""(links,key) => links.map(a=>{
  const c=a.closest('tr,article,li,.job-card,.job-list-item,.ais-Hits-item,.iCIMS_JobListingRow') || a.parentElement?.parentElement || a;
  const headings={tuv_rheinland:'p.text-primary',dnv:'h3',intertek:'.job-tile__title,.job-list-item__title,h2,h3,[data-qa=jobTitle]',sgs:'h4',applus_na:'h3'};
- const title=(key==='tuv_rheinland'||key==='sgs'?a:c).querySelector(headings[key]||'.unused-heading')?.innerText
+ let ukg = '';
+ if(key==='mistrasgroup'){
+   let node=a;
+   for(let i=0;i<9&&node;i++,node=node.parentElement||node.getRootNode()?.host){
+     const text=node.querySelector('h1,h2,h3,h4,[role=heading]')?.innerText?.trim() || node.innerText?.trim();
+     if(text && text.length<1200 && !/^(view job|apply|view details|open in new window)$/i.test(text)){
+       ukg=text.split('\n').map(x=>x.trim()).find(x=>x.length>4&&!/^(view job|view details|apply|posted|locations|requisition|open in)/i.test(x))||'';
+       if(ukg)break;
+     }
+   }
+ }
+ const title=ukg || (key==='tuv_rheinland'||key==='sgs'?a:c).querySelector(headings[key]||'.unused-heading')?.innerText
    || a.innerText || a.getAttribute('aria-label') || a.textContent || (key==='intertek'?c.innerText:'');
  return {job_url:a.href,title:title?.trim().split('\n')[0],
  location:c.querySelector('.location,.jobLocation,[itemprop=addressLocality],[data-testid=jobCardLocation],.job-tile__location')?.innerText || (key==='dnv'?c.querySelector('dd')?.innerText:null),
@@ -92,6 +103,13 @@ def discover(page, key, report, limit=100):
         if key == "tuv_sud":
             page.wait_for_function("s=>document.querySelector(s)?.innerText.trim().length>1", arg=selector, timeout=12000)
         raw = links.evaluate_all(EXTRACT, key)
+        if key == "mistrasgroup" and not index:
+            report["ukg"] = links.first.evaluate("""a=>{
+              let nodes=[];
+              for(let i=0;i<6&&a;i++,a=a.parentElement||a.getRootNode()?.host) nodes.push([a.tagName,a.className?.toString().slice(0,50),a.innerText?.slice(0,100)]);
+              return nodes;
+            }""")
+            report["buttons"] = page.get_by_role("button").evaluate_all("els=>els.map(a=>a.innerText||a.getAttribute('aria-label')).filter(Boolean).slice(-12)")
         new = {}
         for row in raw:
             if not row["title"] or row["title"].lower() in ("view job","apply","job title","view details"):
@@ -119,6 +137,8 @@ def discover(page, key, report, limit=100):
                 raise RuntimeError("Page navigation failed")
         else:
             control = page.locator(more.format(page=index+2)).first
+            if key == "mistrasgroup" and not control.is_visible():
+                control = page.get_by_role("button", name=re.compile(r"next|load more|show more|view more", re.I)).first
             if control.is_visible() and control.is_enabled():
                 dismiss(page)
                 control.click(timeout=4000)
@@ -127,6 +147,12 @@ def discover(page, key, report, limit=100):
                 page.evaluate("scrollTo(0,document.body.scrollHeight)")
             else:
                 return
+        if key == "mistrasgroup":
+            for _ in range(15):
+                page.wait_for_timeout(450)
+                if set(links.evaluate_all("els=>els.map(a=>a.href)")) - {r["job_url"] for r in raw}:
+                    break
+            continue
         page.wait_for_function("([s,old])=>[...document.querySelectorAll(s)].some(a=>!old.includes(a.href))",
                                arg=[selector,[r["job_url"] for r in raw]], timeout=8500)
         page.wait_for_timeout(500)
