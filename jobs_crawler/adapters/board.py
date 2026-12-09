@@ -136,8 +136,39 @@ def postings(node):
             yield from postings(child)
 
 
+def ukg_description(page):
+    """UKG projects the heading through a web component. Read the adjacent body."""
+    import re
+    heading = page.get_by_text(re.compile(r"^Description$", re.I)).first
+    heading.wait_for(state="visible", timeout=12000)
+    for _ in range(8):
+        text = heading.evaluate(r"""start=>{
+          let el=start;
+          for(let i=0;i<8 && el && el!==document.body;i++,el=el.parentElement||el.getRootNode()?.host){
+            const body=(el.innerText||'').trim();
+            if(body.length>250 && /^description\s/i.test(body))return body;
+            const next=el.nextElementSibling?.innerText?.trim();
+            if(next?.length>250)return next;
+          }
+          return '';
+        }""")
+        if re.search(r"responsibilit|qualificat|experience|requirements|duties|training|skills|education", text, re.I):
+            return text
+        page.wait_for_timeout(500)
+    raise ValueError("No substantive UKG description")
+
+
 def enrich(page, row, config=None):
     visit(page, row["job_url"])
+    host = urlsplit(page.url).hostname
+    if host == "recruiting.ultipro.com":
+        row["description_raw"] = ukg_description(page)
+        return
+    if host == "careers-applusna.icims.com":
+        page.wait_for_timeout(2000)
+        page = next((frame for frame in page.frames if frame != page.main_frame
+                     and urlsplit(frame.url).hostname == host and "/jobs/" in frame.url), page)
+        config = {**(config or {}), "description": ".iCIMS_JobContent, .iCIMS_JobPage, .iCIMS_JobDescription"}
     scripts = page.locator('script[type="application/ld+json"]')
     config = config or {}
     fallback = config.get("description") or '[itemprop="description"],.job-description'
