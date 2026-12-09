@@ -17,7 +17,7 @@ def canonical(url):
     if u.scheme != "https" or not u.hostname or u.username or u.port not in (443, None):
         raise ValueError("Expected a public HTTPS job URL")
     query = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
-                   if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid"})
+                   if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid", "gh_src", "trk", "referrer", "trackingid"})
     return urlunsplit(("https", u.hostname, u.path, urlencode(query), u.fragment if "/" in u.fragment else ""))
 
 
@@ -45,10 +45,46 @@ def visit(page, url):
         time.sleep(int(delay or 2 ** (attempt + 1)))
 
 
+# Each supported portal has its own listing, continuation and detail contract.
+PORTALS = {
+    "successfactors": ("a.jobTitle-link, a.jobTitle", "li.paginationNext:not(.disabled) a, a[rel=next]", ".jobdescription, [itemprop=description]"),
+    "lever": ("a.posting-title", "a[rel=next]", ".section-wrapper .section-page, .posting-page .content"),
+    "greenhouse": (".opening a, .job-post a, a[href*='/jobs/']", "button[aria-label='Next page'],a[rel=next]", "#content, .job__description"),
+    "workday": ("a[data-automation-id=jobTitle]", "button[data-uxi-widget-type=nextButton],button[aria-label='Next']", "[data-automation-id=jobPostingDescription]"),
+    "oracle": ("a.job-list-item__link, a[href*='/job/']", "button:has-text('Load More'),a[rel=next]", ".job-details__description, [itemprop=description]"),
+    "custom": (None, NEXT, None),
+}
+
+
+def portal_config(url, opts):
+    host = urlsplit(url).hostname
+    name = opts.get("portal")
+    if not name:
+        for suffix, portal in (("careers.dekra.com", "successfactors"), ("lever.co", "lever"),
+                               ("greenhouse.io", "greenhouse"), ("myworkdayjobs.com", "workday"),
+                               ("oraclecloud.com", "oracle")):
+            if host == suffix or host.endswith("." + suffix):
+                name = portal
+                break
+    name = name or "custom"
+    links, more, description = PORTALS[name]
+    return dict(portal=name, links=opts.get("links") or links, next=opts.get("next") or more,
+                description=opts.get("description") or description, total=opts.get("total"),
+                terminal=opts.get("terminal"), scroll=opts.get("scroll", False))
+
+
 def cards(page, config):
     selector = config.get("links") or LINKS
     visit(page, config["start_url"])
     seen = set()
+    expected = None
+    if config.get("total"):
+        import re
+        label = page.locator(config["total"]).first.inner_text(timeout=10000)
+        counts = re.findall(r"[0-9][0-9,]*", label)
+        if not counts:
+            raise RuntimeError("Missing advertised count")
+        expected = int(counts[-1].replace(",", ""))
     for index in range(100):
         links = page.locator(selector)
         try:
@@ -72,8 +108,18 @@ def cards(page, config):
         seen.update(urls)
         control = page.locator(config.get("next") or NEXT).first
         if not control.is_visible() or not control.is_enabled():
+            control = page.locator("nav, .pagination").get_by_text(str(index + 2), exact=True).first
+        if control.is_visible() and control.is_enabled():
+            control.click(timeout=10000)
+        elif expected is not None and len(seen) == expected:
             return
-        control.click(timeout=10000)
+        elif expected is None and config.get("terminal") and page.locator(config["terminal"]).first.is_visible():
+            return
+        elif config.get("scroll"):
+            links.last.scroll_into_view_if_needed()
+            page.evaluate("window.scrollTo(0,document.body.scrollHeight)")
+        else:
+            raise RuntimeError(f"Unverified end of board: {len(seen)} of {expected}")
         page.wait_for_function("([s,old])=>Array.from(document.querySelectorAll(s)).some(a=>!old.includes(a.href))",
                                arg=[selector, list(urls)], timeout=15000)
     raise RuntimeError("Page limit reached")
@@ -90,19 +136,27 @@ def postings(node):
             yield from postings(child)
 
 
-def enrich(page, row):
+def enrich(page, row, config=None):
     visit(page, row["job_url"])
     scripts = page.locator('script[type="application/ld+json"]')
-    scripts.first.wait_for(state="attached", timeout=7000)
+    config = config or {}
+    fallback = config.get("description") or '[itemprop="description"],.job-description'
+    page.locator('script[type="application/ld+json"],' + fallback).first.wait_for(state="attached", timeout=8000)
     jobs = []
     for script in scripts.all_text_contents():
         try:
             jobs.extend(postings(json.loads(script)))
         except json.JSONDecodeError:
             continue
-    if len(jobs) != 1 or not jobs[0].get("description") or not jobs[0].get("title"):
-        raise ValueError("Missing or ambiguous JobPosting")
-    job = jobs[0]
+    if len(jobs) > 1:
+        raise ValueError("Ambiguous JobPosting")
+    job = jobs[0] if jobs else {}
+    if not str(job.get("description") or "").strip():
+        description = page.locator(fallback).first.inner_text(timeout=8000).strip()
+        if not description:
+            raise ValueError("Empty description")
+        job["description"] = description
+    job["title"] = job.get("title") or row["title"]
     locations = job.get("jobLocation") or []
     cities = []
     for place in locations if isinstance(locations, list) else [locations]:
