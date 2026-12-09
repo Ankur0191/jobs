@@ -260,7 +260,7 @@ def _category_key(value: str) -> str:
 def replay_site(
     site: str,
     start_url: str,
-    headless: bool = True,
+    on_listings=None,
     max_pages: int = 100,
     max_details: int = 500,
     skip_details: bool = False,
@@ -269,8 +269,8 @@ def replay_site(
     config = get_site(site)
     company = config["company"]
     storage = SiteStorage(site)
-    playbook = read_json(storage.playbook_path)
-    if not playbook:
+    playbook = read_json(storage.playbook_path) or {}
+    if not playbook and config.get("playbook_required", True):
         raise FileNotFoundError(
             f"No playbook found for {site}. Run: python -m jobs_crawler learn --site {site}"
         )
@@ -281,7 +281,7 @@ def replay_site(
         "company": company,
         "start_url": start_url,
         "started_at": utc_now(),
-        "mode": "headless" if headless else "headed",
+        "mode": "headed",
         "actions_total": len(actions),
         "actions_succeeded": 0,
         "action_failures": [],
@@ -311,7 +311,7 @@ def replay_site(
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(user_data_dir),
-            headless=headless,
+            headless=False,
             slow_mo=max(0, int(slow_mo)),
             no_viewport=True,
             args=["--start-maximized"],
@@ -554,6 +554,8 @@ def replay_site(
                         report["warnings"].append(f"Reached max_pages limit ({max_pages}).")
 
             report["jobs_discovered"] = len(all_jobs)
+            if on_listings and not report["action_failures"]:
+                on_listings(list(all_jobs.values()))
             storage.save_jobs(list(all_jobs.values()), page.url)
 
             if not skip_details:
