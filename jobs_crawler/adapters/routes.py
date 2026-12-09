@@ -5,13 +5,13 @@ ROUTES = {
     "dekra": ("", "a.jobTitle-link", ".pagination a[title*='Next'], .pagination li.active + li a, a[rel=next]"),
     "tuv_sud": ("", "a.jobCardTitle", "button[aria-label='Go to next page']"),
     "dnv": ("", "a[href*='/job-search/']", "a.c-pagination__link[aria-label*='next' i],a.c-pagination__link:text-is('{page}')"),
-    "tuv_rheinland": ("https://jobs.tuv.com/en", "a[href*='/en/job/']", "button:has-text('Load more'),a:has-text('Load more')"),
+    "tuv_rheinland": ("https://jobs.tuv.com/en", "li a[href*='/job/'],li a[href*='/jobs/'],li a[href*='/offer/'],li a[href*='/stellenangebot/']", "button:has-text('Load more'),a:has-text('Load more')"),
     "kiwa": ("", "a.link-list-item__link", "button:has-text('Load more')"),
     "cotecna": ("", "a.card-job-anchor", ""),
     "applus_na": ("https://careers-applusna.icims.com/jobs/search?ss=1&in_iframe=1", "a.iCIMS_Anchor[href*='/jobs/'],.iCIMS_JobsTable a[href*='/jobs/']", "a[title*='Next']"),
     "applus": ("https://applus.wd3.myworkdayjobs.com/applus_careers", "a[data-automation-id=jobTitle]", "button[aria-label='Next'],button[data-uxi-widget-type=nextButton]"),
     "intertek": ("https://hcog.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/jobs", "a[href*='/job/']", "button:has-text('Load More'),a[rel=next]"),
-    "mistrasgroup": ("https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/", "a[href*='OpportunityDetail']", "button:has-text('Show more'),a:has-text('Load more'),button:has-text('Load more')"),
+    "mistrasgroup": ("https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/", "a[href*='opportunitydetail' i],a[href*='opportunityid=' i]", "button:has-text('Show more'),a:has-text('Load more'),button:has-text('Load more'),a:has-text('Show more'),button:has-text('View more')"),
     "bureau_veritas": ("https://jobs.bureauveritas.com/gb/en/search-results", "a[href*='/job/']", "[aria-label*='next' i],a[rel=next]"),
     "sgs": ("https://careers.smartrecruiters.com/SGS", "a[href*='jobs.smartrecruiters.com/SGS/']", "button:has-text('Show more'),a:has-text('Show more')"),
 }
@@ -70,16 +70,27 @@ def discover(page, key, report, limit=100):
     report["http"] = response.status if response else 0
     if not response or not response.ok:
         raise RuntimeError("Board HTTP " + str(report["http"]))
+    if key == "applus_na":
+        page.wait_for_timeout(2300)
+        for frame in page.frames:
+            if frame != page.main_frame and "icims.com/jobs/" in frame.url:
+                page = frame
+                break
     links = page.locator(selector)
     links.first.wait_for(state="attached", timeout=14000)
     page.wait_for_timeout(1300)
     dismiss(page)
+    if key in ("tuv_sud", "mistrasgroup"):
+        page.wait_for_timeout(2300)
+        links.first.wait_for(state="attached", timeout=10000)
     body = page.locator("body").inner_text()
     match = re.search(TOTAL[key], body, flags=re.I) if key in TOTAL else None
     expected = int(match[1].replace(",", "")) if match else None
     report.update(expected=expected, pages=[], complete=False)
     seen = set()
     for index in range(limit):
+        if key == "tuv_sud":
+            page.wait_for_function("s=>document.querySelector(s)?.innerText.trim().length>1", arg=selector, timeout=12000)
         raw = links.evaluate_all(EXTRACT, key)
         new = {}
         for row in raw:
@@ -127,3 +138,16 @@ def verified_cards(page, key):
     if not report["complete"]:
         raise RuntimeError(f"Unverified {key} results: {len(rows)} of {report.get('expected')}")
     return rows
+
+DETAILS = {
+    "cotecna": ".main-carrer-detail-section .content-wysiwig-wrap, .main-carrer-detail-section",
+    "kiwa": "main article, main .rich-text, main .text-block, .vacancy-detail, .vacancy-description, [class*=vacancy-detail]",
+    "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description",
+    "tuv_sud": "[itemprop=description], .jobdescription, [data-testid=jobDescription]",
+}
+
+
+def detail_config(key, config):
+    if key in DETAILS and not config.get("description"):
+        return {**config, "description": DETAILS[key]}
+    return config
