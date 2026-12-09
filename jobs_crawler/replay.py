@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -261,6 +262,7 @@ def replay_site(
     site: str,
     start_url: str,
     on_listings=None,
+    headless: bool = False,
     max_pages: int = 100,
     max_details: int = 500,
     skip_details: bool = False,
@@ -281,7 +283,7 @@ def replay_site(
         "company": company,
         "start_url": start_url,
         "started_at": utc_now(),
-        "mode": "headed",
+        "mode": "headless" if headless else "headed",
         "actions_total": len(actions),
         "actions_succeeded": 0,
         "action_failures": [],
@@ -311,12 +313,13 @@ def replay_site(
     with sync_playwright() as playwright:
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(user_data_dir),
-            headless=False,
+            headless=headless,
+            channel=os.getenv("CRAWL_CHANNEL"),
             slow_mo=max(0, int(slow_mo)),
             no_viewport=True,
             args=["--start-maximized"],
         )
-        if site != "bureau_veritas":
+        if not headless and site != "bureau_veritas":
             context.tracing.start(screenshots=True, snapshots=True, sources=True)
         page = context.pages[0] if context.pages else context.new_page()
         try:
@@ -585,7 +588,7 @@ def replay_site(
                         print(f"[details] {detail_index}/{len(job_items)} visited")
                     page.wait_for_timeout(500)
 
-            if site != "bureau_veritas":
+            if not headless and site != "bureau_veritas":
                 try:
                     context.tracing.stop(path=str(trace_path))
                 except Exception as exc:
