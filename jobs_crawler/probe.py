@@ -2,6 +2,7 @@
 import json
 import os
 import time
+import re
 from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright
 from .adapters.routes import ROUTES, discover, route, detail_config
@@ -53,7 +54,11 @@ def check(key):
                     detail = browser.new_page(locale="en-US")
                     try:
                         enrich(detail,example,detail_config(key, portal_config(result["url"],{})))
-                        result["detail_chars"] = len(example["description_raw"])
+                        description = example["description_raw"]
+                        result["detail_chars"] = len(description)
+                        result["detail_evidence"] = sorted(set(re.findall(
+                            r"\b(?:responsibilities|qualifications|experience|requirements|duties|description|training|skills|education)\b",
+                            description.lower())))
                     except Exception as exc:
                         result["detail_error"] = str(exc).splitlines()[0][:80]
                         result["detail_selectors"] = detail.evaluate("""()=>[...document.querySelectorAll('article,main,section,div')].filter(x=>x.offsetWidth && x.innerText?.length>350 && !x.closest('[id*=Cybot]')).slice(-7).map(x=>[x.id,x.className.toString().slice(0,70)])""")
@@ -68,4 +73,5 @@ def check(key):
 
 if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(check, os.getenv("PROBE_SITES", "").split() or ROUTES))
+        sites = os.getenv("PROBE_SITES", "").split() or ROUTES
+        list(pool.map(check, sites))
