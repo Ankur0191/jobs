@@ -11,7 +11,7 @@ from playwright.sync_api import sync_playwright
 
 from . import supabase_sync as db
 from .adapters.board import cards, canonical, enrich, visit, portal_config
-from .adapters.routes import ROUTES, route, verified_cards
+from .adapters.routes import ROUTES, route, verified_cards, detail_config
 from .registry import SITES, normalize_site_key
 from .replay import replay_site
 from .storage import normalize_job
@@ -196,7 +196,7 @@ def crawl(client, company, stats):
             else:
                 rows = cards(context.new_page(), cfg)
             def detail(row):
-                enrich(page, row, cfg)
+                enrich(page, row, detail_config(key, cfg))
         process(client, company, cfg, rows, detail, stats)
         browser.close()
 
