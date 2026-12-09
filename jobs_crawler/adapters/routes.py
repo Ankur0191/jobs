@@ -161,7 +161,7 @@ def verified_cards(page, key):
 DETAILS = {
     "cotecna": ".main-carrer-detail-section .content-wysiwig-wrap, .main-carrer-detail-section",
     "kiwa": "main article, main .rich-text, main .text-block, .vacancy-detail, .vacancy-description, [class*=vacancy-detail]",
-    "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description, .col-md-24.mb-40p.sc-ukg-card",
+    "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description, .col-md-18.sc-ukg-card",
     "tuv_sud": "[itemprop=description], .jobdescription, [data-testid=jobDescription]",
 }
 
