@@ -55,6 +55,8 @@ def check(key):
                     try:
                         enrich(detail,example,detail_config(key, portal_config(result["url"],{})))
                         description = example["description_raw"]
+                        if len(description) < 100:
+                            raise ValueError("Sample too short")
                         result["detail_chars"] = len(description)
                         result["detail_evidence"] = sorted(set(re.findall(
                             r"\b(?:responsibilities|qualifications|experience|requirements|duties|description|training|skills|education)\b",
