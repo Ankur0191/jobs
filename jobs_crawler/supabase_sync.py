@@ -335,6 +335,7 @@ def _get_or_create_career_source(
     source_url = config["start_url"]
     rows = client.get(
         "career_sources?organization_id=eq." + _q(competitor["organization_id"])
+        + "&company_table=eq.competitors&company_id=eq." + _q(competitor["id"])
         + "&company_domain=eq." + _q(competitor["domain"])
         + "&source_type=eq." + _q(source_type)
         + "&source_url=eq." + _q(source_url)
