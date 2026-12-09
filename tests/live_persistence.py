@@ -23,10 +23,23 @@ def sample(browser, db, key, phase):
     context.route("**/*", lambda r: r.continue_() if r.request.url.startswith("https://") else r.abort())
     try:
         report = {}
-        cards = list(discover(context.new_page(), key, report, limit=1))
-        selected = list({row["job_url"]: row for row in cards}.values())[:2]
+        wanted = {r["external_job_id"] for r in db.get(
+            f"crawl_versions?competitor_id=eq.{co['id']}&select=external_job_id")}
+        if phase == "repeat" and len(wanted) != 2:
+            raise RuntimeError("Missing first-pass checkpoints")
+        cards = {}
+        for row in discover(context.new_page(), key, report, limit=5 if wanted else 1):
+            cards[row["job_url"]] = row
+            if wanted and wanted <= cards.keys():
+                break
+        if wanted:
+            print("OVERLAP", key, "first two", len(wanted.intersection(list(cards)[:2])),
+                  "matched", len(wanted.intersection(cards)), "searched", len(cards), flush=True)
+            selected = [cards[url] for url in sorted(wanted) if url in cards]
+        else:
+            selected = list(cards.values())[:2]
         if len(selected) != 2:
-            raise RuntimeError("Insufficient cards")
+            raise RuntimeError("Original sample missing within search window")
         detail_page = context.new_page()
         lengths = []
 
