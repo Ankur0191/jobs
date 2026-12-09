@@ -103,13 +103,6 @@ def discover(page, key, report, limit=100):
         if key == "tuv_sud":
             page.wait_for_function("s=>document.querySelector(s)?.innerText.trim().length>1", arg=selector, timeout=12000)
         raw = links.evaluate_all(EXTRACT, key)
-        if key == "mistrasgroup" and not index:
-            report["ukg"] = links.first.evaluate("""a=>{
-              let nodes=[];
-              for(let i=0;i<6&&a;i++,a=a.parentElement||a.getRootNode()?.host) nodes.push([a.tagName,a.className?.toString().slice(0,50),a.innerText?.slice(0,100)]);
-              return nodes;
-            }""")
-            report["buttons"] = page.get_by_role("button").evaluate_all("els=>els.map(a=>a.innerText||a.getAttribute('aria-label')).filter(Boolean).slice(-12)")
         new = {}
         for row in raw:
             if not row["title"] or row["title"].lower() in ("view job","apply","job title","view details"):
@@ -168,7 +161,7 @@ def verified_cards(page, key):
 DETAILS = {
     "cotecna": ".main-carrer-detail-section .content-wysiwig-wrap, .main-carrer-detail-section",
     "kiwa": "main article, main .rich-text, main .text-block, .vacancy-detail, .vacancy-description, [class*=vacancy-detail]",
-    "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description",
+    "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description, .col-md-24.mb-40p.sc-ukg-card",
     "tuv_sud": "[itemprop=description], .jobdescription, [data-testid=jobDescription]",
 }
 
