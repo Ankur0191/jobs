@@ -42,10 +42,12 @@ jobs:
           set -o pipefail
           awk '/daily.sql$/ {system("cat schemas/daily.sql"); next} {print}' tests/postgres.sql |
             sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiring_fixture
+      - name: Verify persistence across independent processes
+        run: bash tests/local_rest.sh
       - name: Live read-only browser probe
-        if: inputs.live_probe || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-probe]'))
+        if: always() && !cancelled() && (inputs.live_probe || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-probe]')))
         env:
-          PROBE_SITES: ${{ github.event_name == 'push' && 'mistrasgroup' || '' }}
+          PROBE_SITES: ${{ github.event_name == 'push' && 'mistrasgroup applus applus_na cotecna sgs' || '' }}
         run: python -u -m jobs_crawler.probe
   staging:
     if: github.event_name == 'workflow_dispatch' && inputs.staging
