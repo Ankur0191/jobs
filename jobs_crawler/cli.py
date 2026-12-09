@@ -16,13 +16,7 @@ def _site_key(value: str) -> str:
 
 
 def _add_replay_options(command: argparse.ArgumentParser) -> None:
-    browser_mode = command.add_mutually_exclusive_group()
-    browser_mode.add_argument(
-        "--headless",
-        action="store_true",
-        help="Run Chromium without a visible window (default).",
-    )
-    browser_mode.add_argument(
+    command.add_argument(
         "--headed",
         action="store_true",
         help="Show Chromium while replaying.",
@@ -117,7 +111,6 @@ def _run_replay(args: argparse.Namespace, site: str, start_url: str) -> Path:
     return replay_site(
         site=site,
         start_url=start_url,
-        headless=not args.headed,
         max_pages=max(1, args.max_pages),
         max_details=max(0, args.max_details),
         skip_details=args.skip_details,
