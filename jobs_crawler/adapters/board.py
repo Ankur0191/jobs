@@ -153,8 +153,8 @@ def enrich(page, row, config=None):
     job = jobs[0] if jobs else {}
     if not str(job.get("description") or "").strip():
         description = page.locator(fallback).first.inner_text(timeout=8000).strip()
-        if not description:
-            raise ValueError("Empty description")
+        if len(description) < 100 or description.lower() in {"description", "job description"}:
+            raise ValueError("Description is missing or too short for ingestion")
         job["description"] = description
     job["title"] = job.get("title") or row["title"]
     locations = job.get("jobLocation") or []
