@@ -4,7 +4,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright
-from .adapters.routes import ROUTES, discover, route
+from .adapters.routes import ROUTES, discover, route, detail_config
 from .adapters.board import enrich, portal_config
 from .daily import prepare
 
@@ -37,6 +37,13 @@ def check(key):
                           text:document.body.innerText.slice(0,200),
                           buttons:[...document.querySelectorAll('button,a[role=button]')].filter(a=>a.offsetWidth>0 && /reject|accept|decline|cookie|deny|more|necessary|next/i.test(a.innerText)).slice(0,10).map(a=>a.innerText.slice(0,45))
                         })""")
+                if not report.get("complete") and not attempt and not page.is_closed():
+                    report["nav"] = page.evaluate(r"""()=>({
+                       frames:[...document.querySelectorAll('iframe')].map(x=>x.src.split('?')[0]).slice(0,5),
+                       anchors:[...document.links].filter(a=>a.offsetWidth && a.innerText.trim().length>9).slice(0,6).map(a=>[a.innerText.slice(0,40),a.href.split('?')[0].slice(0,110),a.className.toString().slice(0,55)]),
+                       tail:document.body.innerText.slice(-350),
+                       buttons:[...document.querySelectorAll('button')].filter(x=>x.offsetWidth).map(x=>x.innerText.trim().slice(0,40)).filter(Boolean).slice(-10)
+                    })""")
                 report["unique"] = len(current)
                 if attempt:
                     report["unchanged"] = sum(previous.get(k)==v for k,v in current.items())
@@ -45,11 +52,11 @@ def check(key):
                 if not attempt:
                     detail = browser.new_page(locale="en-US")
                     try:
-                        enrich(detail,example,portal_config(result["url"],{}))
+                        enrich(detail,example,detail_config(key, portal_config(result["url"],{})))
                         result["detail_chars"] = len(example["description_raw"])
                     except Exception as exc:
                         result["detail_error"] = str(exc).splitlines()[0][:80]
-                        result["detail_selectors"] = detail.evaluate("""()=>[...document.querySelectorAll('article,main,section,div')].filter(x=>x.innerText?.length>350 && /descri|content|detail|vacan|job|richtext/i.test(x.className+' '+x.id)).slice(-7).map(x=>[x.id,x.className.toString().slice(0,70)])""")
+                        result["detail_selectors"] = detail.evaluate("""()=>[...document.querySelectorAll('article,main,section,div')].filter(x=>x.offsetWidth && x.innerText?.length>350 && !x.closest('[id*=Cybot]')).slice(-7).map(x=>[x.id,x.className.toString().slice(0,70)])""")
                     finally:
                         detail.close()
                 previous = current
@@ -61,4 +68,4 @@ def check(key):
 
 if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(check, ROUTES))
+        list(pool.map(check, os.getenv("PROBE_SITES", "").split() or ROUTES))
