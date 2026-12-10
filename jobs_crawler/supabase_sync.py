@@ -339,20 +339,22 @@ def _get_or_create_career_source(
         + "&company_domain=eq." + _q(competitor["domain"])
         + "&source_type=eq." + _q(source_type)
         + "&source_url=eq." + _q(source_url)
-        + "&select=id&limit=1"
+        + "&select=id,status,metadata&limit=1"
     )
     metadata = {
         "site_key": config["key"],
         "adapter": config.get("adapter"),
         "source_portal": config.get("portal"),
-        "scope": "global_official_career_site",
+        "scope": config.get("scope", "global_official_career_site"),
     }
     if rows:
         source = rows[0]
+        if source.get("status", "active") != "active":
+            raise RuntimeError("Career source is not active")
+        metadata = {**(source.get("metadata") or {}), **metadata}
         client.patch(
             "career_sources?id=eq." + _q(source["id"]),
             {
-                "status": "active",
                 "last_checked_at": _iso(),
                 "next_refresh_at": _iso(_now() + timedelta(hours=24)),
                 "metadata": metadata,
