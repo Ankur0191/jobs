@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -260,7 +261,8 @@ def _category_key(value: str) -> str:
 def replay_site(
     site: str,
     start_url: str,
-    headless: bool = True,
+    on_listings=None,
+    headless: bool = False,
     max_pages: int = 100,
     max_details: int = 500,
     skip_details: bool = False,
@@ -269,8 +271,8 @@ def replay_site(
     config = get_site(site)
     company = config["company"]
     storage = SiteStorage(site)
-    playbook = read_json(storage.playbook_path)
-    if not playbook:
+    playbook = read_json(storage.playbook_path) or {}
+    if not playbook and config.get("playbook_required", True):
         raise FileNotFoundError(
             f"No playbook found for {site}. Run: python -m jobs_crawler learn --site {site}"
         )
@@ -312,11 +314,12 @@ def replay_site(
         context = playwright.chromium.launch_persistent_context(
             user_data_dir=str(user_data_dir),
             headless=headless,
+            channel=os.getenv("CRAWL_CHANNEL"),
             slow_mo=max(0, int(slow_mo)),
             no_viewport=True,
             args=["--start-maximized"],
         )
-        if site != "bureau_veritas":
+        if not headless and site != "bureau_veritas":
             context.tracing.start(screenshots=True, snapshots=True, sources=True)
         page = context.pages[0] if context.pages else context.new_page()
         try:
@@ -377,6 +380,7 @@ def replay_site(
                 report["actions_total"] = len(DEPARTMENTS)
                 for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
+                        before_department = len(all_jobs)
                         def save_sgs_checkpoint(
                             phase: str, click_number: int, state: dict,
                             article: Any, start_index: int
@@ -413,6 +417,9 @@ def replay_site(
                             department,
                             on_progress=save_sgs_checkpoint,
                         )
+                        expansion["unique_collected"] = len(all_jobs) - before_department
+                        if expansion["unique_collected"] != expansion["expected_job_cards"]:
+                            expansion.update(exhausted=False, stop_reason="unique_count_mismatch")
                         report["sgs_department_expansions"].append(expansion)
 
                         if expansion["exhausted"]:
@@ -554,6 +561,8 @@ def replay_site(
                         report["warnings"].append(f"Reached max_pages limit ({max_pages}).")
 
             report["jobs_discovered"] = len(all_jobs)
+            if on_listings and not report["action_failures"]:
+                on_listings(list(all_jobs.values()))
             storage.save_jobs(list(all_jobs.values()), page.url)
 
             if not skip_details:
@@ -583,7 +592,7 @@ def replay_site(
                         print(f"[details] {detail_index}/{len(job_items)} visited")
                     page.wait_for_timeout(500)
 
-            if site != "bureau_veritas":
+            if not headless and site != "bureau_veritas":
                 try:
                     context.tracing.stop(path=str(trace_path))
                 except Exception as exc:

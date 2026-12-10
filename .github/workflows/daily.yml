@@ -1,0 +1,95 @@
+name: Hiring validation
+on:
+  push:
+    branches: [rivalmap/daily-discovery]
+    paths: [.github/workflows/daily.yml]
+  workflow_dispatch:
+    inputs:
+      local_samples:
+        description: Test public samples twice using disposable PostgreSQL
+        type: boolean
+        default: false
+      scoped:
+        description: Verify regional and corporate feeds without declared totals
+        type: boolean
+        default: false
+      dedicated:
+        description: Check full SGS and Bureau Veritas discovery without Supabase
+        type: boolean
+        default: false
+      live_probe:
+        description: Read public job boards twice without database access
+        type: boolean
+        default: false
+      staging:
+        description: Run SGS and Bureau Veritas twice on staging
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: hiring-validation
+  cancel-in-progress: false
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      CRAWL_CHANNEL: chrome
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m tests.smoke
+      - name: Test migration on disposable local PostgreSQL
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres createdb hiring_fixture
+          set -o pipefail
+          awk '/daily.sql$/ {system("cat schemas/daily.sql"); next} {print}' tests/postgres.sql |
+            sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiring_fixture
+      - name: Verify requisitions and URL identities across processes
+        env:
+          LOCAL_LIVE_SAMPLE: ${{ inputs.local_samples || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-sample]')) }}
+        run: bash tests/local_rest.sh
+      - name: Reconcile limited-scope boards
+        if: inputs.scoped || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[scoped]'))
+        run: python -u -m tests.scoped_boards
+      - name: Reconcile Bureau Veritas offsets
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[phenom]')
+        run: python -c "from tests.full_boards import check; raise SystemExit(int(not check('bureau_veritas')))"
+      - name: Full read-only dedicated collectors
+        if: inputs.dedicated || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[dedicated]'))
+        run: python -u -m tests.full_boards
+      - name: Live read-only browser probe
+        if: always() && !cancelled() && (inputs.live_probe || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-probe]')))
+        env:
+          PROBE_SITES: ${{ github.event_name == 'push' && 'applus_idiada' || '' }}
+        run: python -u -m jobs_crawler.probe
+  staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.staging
+    needs: validate
+    environment: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -u -m jobs_crawler.staging
+        env:
+          CRAWL_CHANNEL: chrome
+          STAGING_PROJECT_REF: ${{ vars.STAGING_PROJECT_REF }}
+          SUPABASE_URL: ${{ secrets.STAGING_SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.STAGING_SUPABASE_SERVICE_ROLE_KEY }}

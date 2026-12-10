@@ -334,6 +334,9 @@ def expand_department_until_exhausted(
     started_at = time.monotonic()
     article, toggle, content = find_department_article(page, department)
 
+    label = _clean(toggle.inner_text())
+    match = re.search(r"\(([0-9,]+)\)\s*$", label)
+    expected = int(match[1].replace(",", "")) if match else None
     opened_by_us = False
     if not _is_expanded(article, content):
         _click_accordion(page, article, toggle, content)
@@ -406,6 +409,9 @@ def expand_department_until_exhausted(
 
     remaining_button = _visible_show_more(content)
     final_state = _article_state(article, content)
+    if expected is None or final_state["cardCount"] != expected:
+        errors.append(f"Department count mismatch: {final_state['cardCount']} of {expected}")
+        stop_reason = "department_count_unverified"
 
     return {
         "department": department,
@@ -414,6 +420,7 @@ def expand_department_until_exhausted(
         "accordion_verified_open": True,
         "show_more_clicks": clicked,
         "initial_job_cards": initial_state["cardCount"],
+        "expected_job_cards": expected,
         "final_job_cards": final_state["cardCount"],
         "stop_reason": stop_reason,
         "remaining_visible_show_more": 1 if remaining_button is not None else 0,
