@@ -1,0 +1,43 @@
+name: RivalMap daily hiring
+on:
+  schedule:
+    - cron: '17 0 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/hiring.yml]
+permissions:
+  contents: read
+concurrency:
+  group: rivalmap-hiring-production
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Verify configuration
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python - <<'PY'
+          from jobs_crawler.supabase_sync import _client
+          c = _client()
+          for r in c.get('competitors?select=slug,status,is_tracked&order=slug'):
+              print(r)
+          for table in ['competitors?select=crawl_options','crawl_history?select=status','crawl_versions?select=fingerprint','hiring_jobs?select=competitor_id,external_job_id,canonical_url','career_jobs?select=company_id,external_job_id,canonical_url']:
+              try:
+                  c.get(table+'&limit=0')
+                  print(table, 'available')
+              except RuntimeError as exc:
+                  print(table, getattr(exc.__cause__, 'code', None))
+          PY
