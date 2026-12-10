@@ -8,6 +8,7 @@ ROUTES = {
     "tuv_rheinland": ("https://jobs.tuv.com/en", "li a[href*='/job/'],li a[href*='/jobs/'],li a[href*='/offer/'],li a[href*='/stellenangebot/']", "button:has-text('Load more'),a:has-text('Load more')"),
     "kiwa": ("", "a.link-list-item__link", "button:has-text('Load more')"),
     "cotecna": ("", "a.card-job-anchor", ""),
+    "applus_idiada": ("https://careers.smartrecruiters.com/ApplusIDIADA1", "a[href*='jobs.smartrecruiters.com/ApplusIDIADA1/']", "scroll"),
     "applus_na": ("https://careers-applusna.icims.com/jobs/search?ss=1&in_iframe=1", "a.iCIMS_Anchor[href*='/jobs/'],.iCIMS_JobsTable a[href*='/jobs/']", "a[title*='Next']"),
     "applus": ("https://applus.wd3.myworkdayjobs.com/applus_careers", "a[data-automation-id=jobTitle]", "button[aria-label='Next'],button[data-uxi-widget-type=nextButton]"),
     "intertek": ("https://hcog.fa.em2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_2001/jobs", "a[href*='/job/']", "button:has-text('Load More'),a[rel=next]"),
@@ -38,7 +39,7 @@ TOTAL = {
 
 EXTRACT = r"""(links,key) => links.map(a=>{
  const c=a.closest('tr,article,li,.job-card,.job-list-item,.ais-Hits-item,.iCIMS_JobListingRow') || a.parentElement?.parentElement || a;
- const headings={tuv_rheinland:'p.text-primary',dnv:'h3',intertek:'.job-tile__title,.job-list-item__title,h2,h3,[data-qa=jobTitle]',sgs:'h4',applus_na:'h3'};
+ const headings={tuv_rheinland:'p.text-primary',dnv:'h3',intertek:'.job-tile__title,.job-list-item__title,h2,h3,[data-qa=jobTitle]',sgs:'h4',applus_idiada:'h4',applus_na:'h3'};
  let ukg = '';
  if(key==='mistrasgroup'){
    let node=a;
@@ -50,7 +51,7 @@ EXTRACT = r"""(links,key) => links.map(a=>{
      }
    }
  }
- const title=ukg || (key==='tuv_rheinland'||key==='sgs'?a:c).querySelector(headings[key]||'.unused-heading')?.innerText
+ const title=ukg || (key==='tuv_rheinland'||key==='sgs'||key==='applus_idiada'?a:c).querySelector(headings[key]||'.unused-heading')?.innerText
    || a.innerText || a.getAttribute('aria-label') || a.textContent || (key==='intertek'?c.innerText:'');
  return {job_url:a.href,title:title?.trim().split('\n')[0],
  location:c.querySelector('.location,.jobLocation,[itemprop=addressLocality],[data-testid=jobCardLocation],.job-tile__location')?.innerText || (key==='dnv'?c.querySelector('dd')?.innerText:null),
@@ -121,6 +122,19 @@ def discover(page, key, report, limit=100):
         if index+1 == limit or not more:
             return
         page.wait_for_timeout(650)
+        if key == "applus_idiada":
+            # The live status counts cards loaded so far, not total vacancies.
+            # A stable footer ends the probe but never authorizes a full sync.
+            footer = page.get_by_role("link", name="Go back to top", exact=True)
+            footer.press("End", timeout=4000)
+            for _ in range(16):
+                page.wait_for_timeout(500)
+                if links.count() > len(raw):
+                    break
+            else:
+                report["terminal"] = "stable_footer_no_advertised_total"
+                return
+            continue
         if key == "tuv_sud":
             u = urlsplit(url)
             params = dict(parse_qsl(u.query))
