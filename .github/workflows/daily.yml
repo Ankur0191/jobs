@@ -5,6 +5,10 @@ on:
     paths: [.github/workflows/daily.yml, jobs_crawler/probe.py]
   workflow_dispatch:
     inputs:
+      dedicated:
+        description: Check full SGS and Bureau Veritas discovery without Supabase
+        type: boolean
+        default: false
       live_probe:
         description: Read public job boards twice without database access
         type: boolean
@@ -46,6 +50,9 @@ jobs:
         env:
           LOCAL_LIVE_SAMPLE: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-sample]') }}
         run: bash tests/local_rest.sh
+      - name: Full read-only dedicated collectors
+        if: inputs.dedicated || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[dedicated]'))
+        run: python -u -m tests.full_boards
       - name: Live read-only browser probe
         if: always() && !cancelled() && (inputs.live_probe || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-probe]')))
         env:
