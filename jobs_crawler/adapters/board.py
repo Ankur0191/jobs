@@ -161,6 +161,21 @@ def ukg_description(page):
 
 
 def enrich(page, row, config=None):
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    try:
+        _enrich(page, row, config)
+    except BrowserTimeout:
+        if urlsplit(row["job_url"]).hostname != "hcog.fa.em2.oraclecloud.com":
+            raise
+        # Retry a stalled Oracle SPA once in a fresh tab without stale application state.
+        retry_page = page.context.new_page()
+        try:
+            _enrich(retry_page, row, config)
+        finally:
+            retry_page.close()
+
+
+def _enrich(page, row, config=None):
     visit(page, row["job_url"])
     host = urlsplit(page.url).hostname
     if host == "recruiting.ultipro.com":
@@ -174,6 +189,13 @@ def enrich(page, row, config=None):
     scripts = page.locator('script[type="application/ld+json"]')
     config = config or {}
     fallback = config.get("description") or '[itemprop="description"],.job-description'
+    if host == "hcog.fa.em2.oraclecloud.com":
+        fallback = ".job-details__description, .job-description__content, [itemprop=description], .job-details__description-content"
+        page.wait_for_function("""selector => [...document.querySelectorAll(selector)].some(
+            el => (el.innerText || '').trim().length >= 100) ||
+            [...document.querySelectorAll('script[type="application/ld+json"]')].some(
+            el => el.textContent.includes('JobPosting') && el.textContent.includes('description'))""",
+            arg=fallback, timeout=16000)
     page.locator('script[type="application/ld+json"],' + fallback).first.wait_for(state="attached", timeout=8000)
     jobs = []
     for script in scripts.all_text_contents():
