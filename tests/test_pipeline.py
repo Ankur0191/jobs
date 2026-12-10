@@ -68,13 +68,25 @@ class Pipeline(unittest.TestCase):
         b = {"jobId": "B", "title": "Auditor"}
         for last, valid in ((a,False),(b,True)):
             payloads = [dict(totalHits=2, pageFrom="0", jobs=[a]),
-                        dict(totalHits=1, pageFrom="1", jobs=[last])]
+                        dict(totalHits=2, pageFrom="1", jobs=[last])] * 2
             with patch("jobs_crawler.adapters.dedicated.bv._read_page_payload", side_effect=payloads):
                 if valid:
                     self.assertEqual(len(global_phenom(page, {})), 2)
                 else:
                     with self.assertRaisesRegex(RuntimeError,"unique count"):
                         global_phenom(page, {})
+
+    def test_moving_total_discards_first_snapshot(self):
+        from jobs_crawler.adapters.dedicated import global_phenom
+        a = {"jobId": "A", "title": "Engineer"}
+        b = {"jobId": "B", "title": "Auditor"}
+        payloads = [dict(totalHits=2, pageFrom="0", jobs=[a]),
+                    dict(totalHits=1, pageFrom="1", jobs=[b]),
+                    dict(totalHits=1, pageFrom="0", jobs=[b])]
+        stats = {}
+        with patch("jobs_crawler.adapters.dedicated.bv._read_page_payload", side_effect=payloads):
+            self.assertEqual([r["title"] for r in global_phenom(Mock(), stats)], ["Auditor"])
+        self.assertIn("Total changed", stats["discarded"])
 
     def test_source_override(self):
         co = company("applus")
