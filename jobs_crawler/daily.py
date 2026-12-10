@@ -201,7 +201,7 @@ def process(client, company, cfg, rows, detail, stats, *, checkpoint_batches=Fal
         commit(batch)
 
 
-def crawl(client, company, stats, board=None):
+def crawl(client, company, stats, board=None, *, processor=None):
     cfg = config_for(company, board)
     key = cfg["key"]
     if cfg["adapter"] != "board":
@@ -234,7 +234,7 @@ def crawl(client, company, stats, board=None):
             if len(row.get("description_raw", "").strip()) < 100:
                 raise ValueError("Insufficient job description")
 
-        process(client, company, cfg, rows, detail, stats, checkpoint_batches=True)
+        (processor or process)(client, company, cfg, rows, detail, stats, checkpoint_batches=True)
         browser.close()
 
 

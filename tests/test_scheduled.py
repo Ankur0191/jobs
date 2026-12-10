@@ -1,0 +1,49 @@
+import unittest
+from unittest.mock import Mock, patch
+from jobs_crawler import scheduled as s
+from tests.test_daily import company
+
+
+class Scheduled(unittest.TestCase):
+    def test_tracking(self):
+        rows = [dict(status=k, is_tracked=True) for k in ("tracked","recently-added","active","paused")]
+        rows.append(dict(status="tracked", is_tracked=False))
+        with patch.object(s.daily, "pages", return_value=rows):
+            self.assertEqual(list(s.tracked(Mock())), rows[:3])
+
+    def test_resume_and_skip(self):
+        client = Mock()
+        co = company("sgs")
+        cfg = s.daily.config_for(co)
+        rows = [dict(title="Tester", job_id="1", job_url="https://example.org/job/1")]
+        detail = Mock(side_effect=lambda r: r.update(description_raw="Test engineer " * 20))
+        saved = {"career_jobs": [], "hiring_jobs": []}
+
+        def read(query):
+            if "offset=" in query and "offset=0" not in query:
+                return []
+            return saved[query.split("?")[0]]
+
+        def write(method, path, batch, prefer):
+            self.assertIn("ignore-duplicates", prefer)
+            if path.startswith("hiring_jobs") and client.request.call_count == 2:
+                raise RuntimeError("interrupted")
+            saved[path.split("?")[0]].extend(batch)
+
+        client.get.side_effect = read
+        client.request.side_effect = write
+        with patch.object(s.db, "_get_or_create_career_source", return_value={"id":"source"}):
+            with self.assertRaises(RuntimeError):
+                s.ingest(client, co, cfg, rows, detail, {})
+            s.ingest(client, co, cfg, rows, detail, {})
+            rows[0].update(job_url="https://example.org/job/1?utm_source=x", job_id="different")
+            stats = {}
+            s.ingest(client, co, cfg, rows, detail, stats)
+        self.assertEqual(stats["skipped"], 1)
+        self.assertEqual(detail.call_count, 1)
+        self.assertEqual(client.request.call_count, 3)
+        h, = saved["hiring_jobs"]
+        c, = saved["career_jobs"]
+        self.assertEqual(h["competitor_id"], co["id"])
+        self.assertEqual(c["company_id"], co["id"])
+        self.assertEqual(c["first_seen_at"], h["first_seen_at"])
