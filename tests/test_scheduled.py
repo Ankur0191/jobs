@@ -47,3 +47,30 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(h["competitor_id"], co["id"])
         self.assertEqual(c["company_id"], co["id"])
         self.assertEqual(c["first_seen_at"], h["first_seen_at"])
+
+    def test_empty_only_recovered_after_persistence(self):
+        co = company("dekra")
+        cfg = s.daily.config_for(co)
+        client = Mock()
+        for status in ("disabled", "paused", "empty"):
+            client.get.return_value = [{"status":status,"id":"source"}]
+            with self.assertRaises(RuntimeError):
+                s.db._get_or_create_career_source(client, cfg, co, recover_empty=status != "empty")
+        def get(query):
+            if query.startswith("career_sources"):
+                return [{"status":"empty","id":"source"}]
+            if "career_source_id=eq." in query:
+                return [{"id":"saved"}]
+            return []
+        client.get.side_effect = get
+        rows = [dict(title="Tester", job_id="1", job_url="https://example.org/job/1")]
+        def detail(row):
+            row["description_raw"] = "Test engineer " * 20
+        client.request.side_effect = [None, RuntimeError("write failed"), None, None]
+        with self.assertRaises(RuntimeError):
+            s.ingest(client, co, cfg, rows, detail, {})
+        client.patch.assert_not_called()
+        s.ingest(client, co, cfg, rows, detail, {})
+        client.patch.assert_called_once()
+        self.assertIn("status=eq.empty", client.patch.call_args.args[0])
+        self.assertEqual(client.patch.call_args.args[1]["status"], "active")
