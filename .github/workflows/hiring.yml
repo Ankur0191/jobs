@@ -48,3 +48,25 @@ jobs:
           else
             python -u -m jobs_crawler.scheduled
           fi
+      - name: Sample public Oracle job details without credentials
+        if: github.event_name == 'push'
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          from jobs_crawler.adapters.routes import discover
+          from jobs_crawler.adapters.board import enrich
+          from jobs_crawler.daily import config_for
+          from jobs_crawler.structured import structure
+          cfg = config_for({"slug":"intertek","name":"Intertek"})
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch(channel="chrome", headless=True)
+              page = browser.new_page()
+              rows = list(discover(page,"intertek",{},limit=1))
+              assert len(rows) >= 3
+              for row in rows[:3]:
+                  enrich(page,row,cfg)
+                  structure(row,cfg)
+                  print("PROBE Intertek description characters",len(row["description_raw"]))
+                  assert len(row["description_raw"]) >= 100
+              browser.close()
+          PY
