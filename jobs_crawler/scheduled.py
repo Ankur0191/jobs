@@ -52,6 +52,7 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
         raise ValueError("Empty discovery")
     cid = company["id"]
     org = "organization_id=eq." + db._q(company["organization_id"])
+    stats["phase"] = "read_checkpoints"
     hiring = "hiring_jobs?" + org + "&competitor_id=eq." + db._q(cid) + "&source_type=eq.career_site"
     career = "career_jobs?" + org + "&company_table=eq.competitors&company_id=eq." + db._q(cid)
     known = set(index(client, hiring))
@@ -64,12 +65,25 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
 
     def flush():
         # Write career first. If hiring fails, reuse the stored description next pass.
+        if not pending:
+            return
+        stats["phase"] = "career_insert"
         insert(client, "career_jobs", "career_source_id,external_job_id",
                [c for h, c in pending if c])
+        stats["phase"] = "hiring_insert"
         insert(client, "hiring_jobs", "competitor_id,source_type,external_job_id",
                [h for h, c in pending])
         stats["written"] += len(pending)
+        if source.get("status") == "empty":
+            stats["phase"] = "verify_recovery"
+            sid = db._q(source["id"])
+            if client.get(career + "&career_source_id=eq." + sid + "&select=id&limit=1"):
+                client.patch("career_sources?id=eq." + sid + "&" + org +
+                             "&company_table=eq.competitors&company_id=eq." + db._q(cid) +
+                             "&status=eq.empty", {"status":"active", "last_checked_at":db._iso()})
+                source["status"] = "active"
         pending.clear()
+        stats["phase"] = "details"
 
     for raw in rows:
         row, _ = daily.prepare(raw)
@@ -84,7 +98,9 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
         if len(existing) > 1:
             raise ValueError("Ambiguous job identity")
         if source is None:
-            source = db._get_or_create_career_source(client, cfg, company)
+            stats["phase"] = "source_lookup"
+            source = db._get_or_create_career_source(client, cfg, company, recover_empty=True)
+            stats["phase"] = "details"
         if existing:
             old, = daily.retry(client.get, career + "&id=eq." + db._q(existing.pop())
                                + "&select=description,first_seen_at,external_job_id")
@@ -120,20 +136,27 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
         if len(pending) == 20:
             flush()
     flush()
+    stats["phase"] = "finished"
 
 
 def collect(company):
     client = db._client()
     ok = True
     for board in daily.board_keys(company):
-        stats = {}
+        stats = {"phase":"discovery"}
         try:
             daily.crawl(client, company, stats, board, processor=ingest)
-            if stats["failed"] or stats["deferred"]:
+            if stats["deferred"]:
+                print(f"::warning::{board} deferred {stats['deferred']} jobs to next pass")
+            if stats["failed"]:
                 ok = False
         except Exception as exc:
             stats["error"] = type(exc).__name__
             stats["http"] = getattr(exc.__cause__, "code", None)
+            if str(exc).startswith("Board HTTP ") and str(exc).split()[-1].isdigit():
+                stats["http"] = int(str(exc).split()[-1])
+            if str(exc) == "Career source is not active":
+                stats["reason"] = "source_disabled"
             ok = False
         print("RESULT", company["slug"], board, stats, flush=True)
     return ok
@@ -163,7 +186,7 @@ def main():
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(collect, companies))
     if not all(results):
-        raise SystemExit("Incomplete boards or pending backfill. Check RESULT lines.")
+        raise SystemExit("Failed discovery, details or persistence. Check RESULT lines.")
 
 
 if __name__ == "__main__":
