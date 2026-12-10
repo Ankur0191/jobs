@@ -30,4 +30,5 @@ def structure(row, cfg):
         r"(?<![\w+#])" + re.escape(term) + r"(?![\w+#])", plain, re.I)]
     row["attributes"] = {**(row.get("attributes") or {}), "board": cfg["key"],
                          "scope": cfg.get("scope", "configured_board"),
+                         "discovery_url": cfg.get("discovery_url", cfg.get("start_url")),
                          "technology_mentions": terms}
