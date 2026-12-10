@@ -7,7 +7,6 @@ from . import bureau_veritas as bv
 from .sgs import ARTICLE_SELECTOR
 from .routes import route
 from ..registry import SGS_DISCOVERY_URL
-from ..storage import normalize_job
 
 
 def global_phenom(page, stats):
