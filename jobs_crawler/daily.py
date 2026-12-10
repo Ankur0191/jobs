@@ -12,7 +12,7 @@ from playwright.sync_api import sync_playwright
 from . import supabase_sync as db
 from .adapters.board import cards, canonical, enrich, visit, portal_config
 from .adapters.routes import ROUTES, route, verified_cards, detail_config
-from .registry import SITES, normalize_site_key
+from .registry import SITES, SGS_DISCOVERY_URL, SGS_URL, normalize_site_key
 from .replay import replay_site
 from .storage import normalize_job
 
@@ -174,7 +174,8 @@ def crawl(client, company, stats):
     key = cfg["key"]
     if cfg["adapter"] != "board":
         collected = []
-        replay_site(key, cfg["start_url"], headless=True, skip_details=True, on_listings=collected.extend)
+        navigation = SGS_DISCOVERY_URL if key == "sgs" and cfg["start_url"] == SGS_URL else cfg["start_url"]
+        replay_site(key, navigation, headless=True, skip_details=True, on_listings=collected.extend)
         rows = [normalize_job(r, company["name"], cfg["start_url"]) for r in collected]
         if key == "bureau_veritas":
             return process(client, company, cfg, rows, None, stats)
