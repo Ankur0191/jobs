@@ -9,6 +9,10 @@ on:
         description: Test public samples twice using disposable PostgreSQL
         type: boolean
         default: false
+      scoped:
+        description: Verify regional and corporate feeds without declared totals
+        type: boolean
+        default: false
       dedicated:
         description: Check full SGS and Bureau Veritas discovery without Supabase
         type: boolean
@@ -54,6 +58,9 @@ jobs:
         env:
           LOCAL_LIVE_SAMPLE: ${{ inputs.local_samples || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-sample]')) }}
         run: bash tests/local_rest.sh
+      - name: Reconcile limited-scope boards
+        if: inputs.scoped || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[scoped]'))
+        run: python -u -m tests.scoped_boards
       - name: Full read-only dedicated collectors
         if: inputs.dedicated || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[dedicated]'))
         run: python -u -m tests.full_boards
