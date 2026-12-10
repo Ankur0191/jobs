@@ -330,6 +330,7 @@ def _get_or_create_career_source(
     client: SupabaseRest,
     config: dict,
     competitor: dict,
+    *, recover_empty=False,
 ) -> dict:
     source_type = _career_source_type(config)
     source_url = config["start_url"]
@@ -349,6 +350,8 @@ def _get_or_create_career_source(
     }
     if rows:
         source = rows[0]
+        if recover_empty and source.get("status") == "empty":
+            return source
         if source.get("status", "active") != "active":
             raise RuntimeError("Career source is not active")
         metadata = {**(source.get("metadata") or {}), **metadata}
