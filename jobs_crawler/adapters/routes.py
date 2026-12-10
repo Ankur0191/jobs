@@ -119,7 +119,11 @@ def discover(page, key, report, limit=100):
         if expected is not None and len(seen) >= expected:
             report["complete"] = len(seen) == expected
             return
-        if index+1 == limit or not more:
+        if not more:
+            if key == "cotecna" and page.get_by_role("combobox", name="All Locations").count():
+                report["terminal"] = "all_locations"
+            return
+        if index+1 == limit:
             return
         page.wait_for_timeout(650)
         if key == "applus_idiada":
@@ -153,6 +157,8 @@ def discover(page, key, report, limit=100):
                 links.last.scroll_into_view_if_needed(timeout=3000)
                 page.evaluate("scrollTo(0,document.body.scrollHeight)")
             else:
+                if key == "applus_na" and not page.locator("a[rel=next], a[aria-label*='Next' i], a[title*='Next' i]").count():
+                    report["terminal"] = "regional_board_end"
                 return
         if key == "mistrasgroup":
             for _ in range(15):
@@ -165,14 +171,37 @@ def discover(page, key, report, limit=100):
         page.wait_for_timeout(500)
 
 
-def verified_cards(page, key):
+SCOPES = {
+    "applus": "corporate_workday",
+    "applus_na": "north_america_icims",
+    "applus_idiada": "idiada_smartrecruiters",
+    "cotecna": "corporate_website_only",
+}
+
+
+def verified_cards(page, key, stats=None):
     report = {}
     rows = list(discover(page, key, report))
-    if not report["complete"]:
-        raise RuntimeError(f"Unverified {key} results: {len(rows)} of {report.get('expected')}")
-    return rows
+    if stats is not None:
+        stats.update(expected=report.get("expected"), pages=len(report["pages"]),
+                     coverage="count_matched" if report["complete"] else "unverified")
+    if report["complete"]:
+        return rows
+    # No independent total. Require a known terminal control and the same URL
+    # set after a fresh navigation. Never use this evidence to close old jobs.
+    if rows and key in SCOPES and report.get("terminal") and report["expected"] is None:
+        repeat = {}
+        again = list(discover(page, key, repeat))
+        if (repeat.get("terminal") == report["terminal"] and repeat["expected"] is None
+                and {r["job_url"] for r in rows} == {r["job_url"] for r in again}):
+            if stats is not None:
+                stats.update(coverage="scoped", terminal=report["terminal"])
+            return rows
+    raise RuntimeError(f"Unverified {key} results: {len(rows)} of {report.get('expected')}")
+
 
 DETAILS = {
+    "sgs": "[itemprop=description],#st-jobDescription,.job-description",
     "cotecna": ".main-carrer-detail-section .content-wysiwig-wrap, .main-carrer-detail-section",
     "kiwa": "main article, main .rich-text, main .text-block, .vacancy-detail, .vacancy-description, [class*=vacancy-detail]",
     "mistrasgroup": "#opportunity-description, [data-automation=opportunity-description], #description, .col-md-18.sc-ukg-card",
