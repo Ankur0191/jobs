@@ -1,7 +1,7 @@
 # Live job board checks · 9 December 2026
 
-Seven additional boards matched 1,922 advertised listings in aggregate on each pass. MISTRAS detail extraction failed validation. The 11-character sample in run 48335310215 is a heading only. Applus+ corporate returned 429 and Cotecna supplied no reliable total. Production scheduling remains disabled.
-Chrome visited public pages on GitHub-hosted Linux. Each pass counted unique canonical URLs with a title. Unchanged means matching listing fingerprints in memory. The detail column gives the length in characters of one extracted description. A match with a board count applies only to that filter and scope. A dash indicates missing evidence. No database writes or live replays of the two original specialized collectors.
+Seven additional boards matched 1,922 advertised listings in aggregate on each pass. MISTRAS detail extraction initially failed and was repaired in the follow-up below. The 11-character sample in run 48335310215 is a heading only. Applus+ corporate returned 429 and Cotecna supplied no reliable total. Production scheduling remains disabled.
+Chrome visited public pages on GitHub-hosted Linux. Each pass counted unique canonical URLs with a title. Unchanged means matching listing fingerprints in memory. The detail column gives the length in characters of one extracted description. A match with a board count applies only to that filter and scope. A dash indicates missing evidence. No production database writes or full replays of the two original specialized collectors.
 
 ## [Run 48332946404](https://github.com/Divyanshmandhotra/jobs/actions/runs/48332946404)
 
@@ -50,3 +50,31 @@ Chrome visited public pages on GitHub-hosted Linux. Each pass counted unique can
 | mistrasgroup | 148 | 148 | 148 | 148 | 3 | — | 44.7 | [NDT Trainee](https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=f9e1068d-b5a4-483e-a126-2ad301ae3a44) |
 
 SGS uses its alternate SmartRecruiters board. Bureau Veritas is limited to two pages. The Applus+ North American board is a separate diagnostic. Rejected and partial results are not evidence of zero jobs. The probe reports per-source failures even when the workflow completes successfully.
+
+## [Extraction and persistence follow-up](https://github.com/Divyanshmandhotra/jobs/actions/runs/48340511429)
+
+The UKG extractor now starts at the Description heading, examines adjacent content and rejects headings without job-specific text. The MISTRAS board returned 148 listings on both passes and its sample description contained 3,633 characters. Applus+ North America returned seven listings and a 6,251-character sample description from its embedded iCIMS page. Corporate Workday still returned HTTP 429. Cotecna returned seven listings and a 2,989-character sample description. Its public page points to LinkedIn for other openings. Neither seven-item board has a verified total.
+
+The validation job used PostgREST with local PostgreSQL and three independent Python processes. Each input included a duplicate. Tracking parameters changed between phases.
+
+| Phase | Unique | Skipped | Job writes | Detail calls |
+|---|---:|---:|---:|---:|
+| Initial | 45 | 0 | 45 | 45 |
+| Repeat | 45 | 45 | 0 | 0 |
+| One changed title | 45 | 44 | 1 | 1 |
+
+Both job projections retained stable IDs and first-seen timestamps. The fixture schema uses synthetic defaults and a local test role. It does not exercise production Supabase authentication or project policies.
+
+## [Live samples through local PostgREST · 10 December IST](https://github.com/Divyanshmandhotra/jobs/actions/runs/48440853414)
+
+Two independent Python processes visited each public board. The first stored two vacancies per board in disposable PostgreSQL. The second matched the same identities and checked descriptions in both job tables.
+
+| Source | Scope | Description lengths | Repeat skips | Repeat job writes |
+|---|---|---:|---:|---:|
+| SGS | SmartRecruiters | 2,734 and 5,327 | 2 | 0 |
+| Bureau Veritas | Phenom, Legal and Compliance | 8,157 and 3,292 | 2 | 0 |
+| MISTRAS | UKG | 3,633 and 4,916 | 2 | 0 |
+| Cotecna | Corporate page | 2,989 and 2,749 | 2 | 0 |
+| Applus+ North America | iCIMS | 6,251 and 6,329 | 2 | 0 |
+
+All ten repeat detail requests were avoided. An [earlier general search](https://github.com/Divyanshmandhotra/jobs/actions/runs/48341506895) could not relocate either Bureau Veritas sample in its first 50 cards. The passing check uses Phenom category discovery and requisition IDs. It proves persistence for that bounded sample only. It does not establish full original SGS or Bureau Veritas collector coverage, complete corporate Applus+ coverage, or production Supabase behavior. No production writes were made.
