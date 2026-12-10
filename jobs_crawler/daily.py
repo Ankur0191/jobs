@@ -12,8 +12,8 @@ from playwright.sync_api import sync_playwright
 from . import supabase_sync as db
 from .adapters.board import cards, canonical, enrich, portal_config
 from .adapters.routes import ROUTES, route, verified_cards, detail_config, SCOPES
-from .registry import SITES, SGS_DISCOVERY_URL, SGS_URL, normalize_site_key
-from .replay import replay_site
+from .registry import SITES, normalize_site_key
+from .adapters.dedicated import dedicated_rows
 from .storage import normalize_job
 from .structured import structure
 
@@ -67,14 +67,16 @@ def config_for(company, board=None):
     key = board or normalize_site_key(company["slug"])
     base = SITES.get(key, {})
     opts = company.get("crawl_options") or {}
-    special = key in ("sgs", "bureau_veritas")
+    special = key in ("sgs", "bureau_veritas") and not opts.get("url")
     url = opts.get("url") or (base.get("start_url") if special else None)
     if key in ROUTES and not special and not url:
         url, links, more = route(key)
         opts = {"links": links, "next": more, **opts}
     url = url or company.get("careers_url") or base.get("start_url")
     canonical(url or "")
-    return {**base, "scope": SCOPES.get(key, "configured_board"), "reviewed_route": key in ROUTES and not (company.get("crawl_options") or {}).get("url"), "key": key, "company": company["name"], "start_url": url,
+    return {**base, "scope": SCOPES.get(key, "configured_board"),
+            "reviewed_route": key in ROUTES and not opts.get("url"),
+            "key": key, "company": company["name"], "start_url": url,
             "adapter": key if special else "board", "portal": base.get("portal", "website"),
             **({} if special else portal_config(url, opts))}
 
@@ -99,6 +101,12 @@ def bootstrap(client, cid, source, candidates):
                    for key in candidates)
     query = ("&external_job_id=in.(" + db._q(ids) + ")&description=not.is.null"
              "&select=external_job_id,title,canonical_url,location,department,employment_type,content_hash")
+    # Keep encoded lists of long canonical URLs below proxy request-line limits.
+    if len(query) > 5500 and len(candidates) > 1:
+        pairs = list(candidates.items())
+        mid = len(pairs) // 2
+        return {**bootstrap(client, cid, source, dict(pairs[:mid])),
+                **bootstrap(client, cid, source, dict(pairs[mid:]))}
     hiring = retry(client.get, f"hiring_jobs?competitor_id=eq.{cid}&source_type=eq.career_site" + query)
     if not hiring:
         return {}
@@ -197,9 +205,13 @@ def crawl(client, company, stats, board=None):
     cfg = config_for(company, board)
     key = cfg["key"]
     if cfg["adapter"] != "board":
-        collected = []
-        navigation = SGS_DISCOVERY_URL if key == "sgs" and cfg["start_url"] == SGS_URL else cfg["start_url"]
-        replay_site(key, navigation, headless=True, skip_details=True, on_listings=collected.extend)
+        collected = dedicated_rows(key, stats)
+        if stats.get("method") == "smartrecruiters":
+            cfg["scope"] = "public_smartrecruiters"
+            # Preserve the database source identity while recording the actual discovery path.
+            cfg["discovery_url"] = route("sgs")[0]
+        elif key == "bureau_veritas":
+            cfg["discovery_url"] = route(key)[0]
         rows = [normalize_job(r, company["name"], cfg["start_url"]) for r in collected]
         if key == "bureau_veritas":
             # A Phenom teaser is a change signal, never the full job description.
