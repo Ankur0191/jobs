@@ -36,15 +36,15 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             python -m jobs_crawler.scheduled --check
             python - <<'PY'
-            from jobs_crawler import scheduled as s
-            from collections import Counter
-            db = s.db._client()
-            for co in s.tracked(db):
-                sources = db.get("career_sources?company_table=eq.competitors&company_id=eq." + s.db._q(co["id"]) + "&select=status,source_url,source_type")
-                for key in s.daily.board_keys(co):
-                    cfg = s.daily.config_for(co,key)
-                    print("SOURCE", key, Counter(r["status"] for r in sources if r["source_url"] == cfg["start_url"] and r["source_type"] == s.db._career_source_type(cfg)))
-            PY
+          from jobs_crawler import scheduled as s
+          from collections import Counter
+          db = s.db._client()
+          for co in s.tracked(db):
+              sources = db.get("career_sources?company_table=eq.competitors&company_id=eq." + s.db._q(co["id"]) + "&select=status,source_url,source_type")
+              for key in s.daily.board_keys(co):
+                  cfg = s.daily.config_for(co,key)
+                  print("SOURCE", key, Counter(r["status"] for r in sources if r["source_url"] == cfg["start_url"] and r["source_type"] == s.db._career_source_type(cfg)))
+          PY
           else
             python -u -m jobs_crawler.scheduled
           fi
