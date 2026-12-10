@@ -11,6 +11,26 @@ from jobs_crawler.adapters.routes import detail_config, discover, route
 from jobs_crawler.supabase_sync import SupabaseRest
 
 
+def phenom_sample(page):
+    from jobs_crawler.adapters import bureau_veritas as bv
+    from jobs_crawler.registry import BUREAU_VERITAS_URL
+    page.goto(BUREAU_VERITAS_URL, wait_until="domcontentloaded")
+    for name in ("Legal and Compliance", "Human Resources", "Marketing and Communications"):
+        path = bv._category_routes(page, [name])[name]
+        page.goto(bv._category_page_url(BUREAU_VERITAS_URL, path, 0), wait_until="domcontentloaded")
+        page.wait_for_function("()=>window.phApp?.ddo?.eagerLoadRefineSearch?.data?.jobs?.length > 0")
+        payload = bv._read_page_payload(page)
+        if len(payload["jobs"]) < 2:
+            continue
+        print("Phenom sample category", name, "available", payload["totalHits"])
+        for job in payload["jobs"]:
+            listing, _ = bv._normalize(job)
+            if listing.get("job_id") and listing.get("title") and listing.get("url"):
+                yield dict(job_id=listing["job_id"], title=listing["title"],
+                           job_url=listing["url"], location=listing.get("location"), category=name)
+        return
+
+
 def sample(browser, db, key, phase):
     url = route(key)[0]
     if phase == "initial":
@@ -28,8 +48,10 @@ def sample(browser, db, key, phase):
         if phase == "repeat" and len(wanted) != 2:
             raise RuntimeError("Missing first-pass checkpoints")
         cards = {}
-        for row in discover(context.new_page(), key, report, limit=5 if wanted else 1):
-            cards[row["job_url"]] = row
+        page = context.new_page()
+        listings = phenom_sample(page) if key == "bureau_veritas" else discover(page, key, report, limit=5 if wanted else 1)
+        for row in listings:
+            cards[row.get("job_id") or row["job_url"]] = row
             if wanted and wanted <= cards.keys():
                 break
         if wanted:
@@ -56,7 +78,7 @@ def sample(browser, db, key, phase):
         assert stats["skipped"] == (0 if phase == "initial" else 2)
         for table, field in (("hiring_jobs","competitor_id"),("career_jobs","company_id")):
             stored = db.get(f"{table}?{field}=eq.{co['id']}&select=external_job_id,description")
-            assert {s["external_job_id"] for s in stored} == {r["job_url"] for r in selected}
+            assert {s["external_job_id"] for s in stored} == {r.get("job_id") or r["job_url"] for r in selected}
             assert all(len(s["description"]) >= 100 for s in stored)
     finally:
         context.close()
