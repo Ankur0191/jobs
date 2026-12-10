@@ -1,12 +1,14 @@
 # RivalMap Workforce Intelligence Crawler
 
+See [daily discovery and rollout](DAILY.md) for the scheduled pipeline. The commands below cover the local recorder and legacy upload path.
+
 A local Playwright-based recorder and replay crawler for competitor career portals. The first supported sites are SGS and Bureau Veritas.
 
 ## What it does
 
 1. **Learn:** opens a persistent, headed Chromium profile so you can navigate the career site yourself. It records meaningful clicks, filter changes, text inputs, scrolling, SPA navigation, relevant network requests, and page snapshots.
 2. **Save:** writes a site-specific playbook, event log, network log, and DOM-derived observations under `recordings/<site>/`.
-3. **Replay:** replays the saved interaction sequence in Chromium (headless by default), captures job listings and follows pagination.
+3. **Replay:** replays the saved interaction sequence in Chromium (always headed), captures job listings and follows pagination.
 4. **Enrich:** optionally visits discovered job-detail URLs and stores the full visible description text for later attribute extraction.
 
 The recorder captures interaction evidence. It does not magically infer every loop from one click; for Bureau Veritas, demonstrate selecting all the required departments and applying the filter during the learning session. The exact interaction sequence is saved for replay. We can generalize repeated category selection into a site-specific loop after inspecting the first recording.
@@ -30,7 +32,7 @@ The recorder captures interaction evidence. It does not magically infer every lo
 ## Windows quick start (PowerShell)
 
 ```powershell
-git clone https://github.com/Ankur0191/jobs.git
+git clone https://github.com/Divyanshmandhotra/jobs.git
 cd jobs
 
 py -m venv .venv
@@ -49,11 +51,11 @@ python -m jobs_crawler learn --site bureau_veritas
 # Replay a learned site in a visible browser while validating selectors
 python -m jobs_crawler replay --site sgs --headed
 
-# Run headless after the playbook has been validated
-python -m jobs_crawler replay --site sgs --headless
+# Run visibly after the playbook has been validated
+python -m jobs_crawler replay --site sgs --headed
 
 # Replay Bureau Veritas and collect up to 500 job detail pages
-python -m jobs_crawler replay --site bureau_veritas --headless --max-details 500
+python -m jobs_crawler replay --site bureau_veritas --headed --max-details 500
 ```
 
 The learning command opens the configured career URL. While Chromium is open, use the website normally. When finished, return to the terminal and press Enter. The browser profile is persistent in `browser-data/<site>/`, so ordinary consent choices and session state can persist locally between runs.
@@ -67,7 +69,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 ## Linux / macOS
 
 ```bash
-git clone https://github.com/Ankur0191/jobs.git
+git clone https://github.com/Divyanshmandhotra/jobs.git
 cd jobs
 python3 -m venv .venv
 source .venv/bin/activate
@@ -78,7 +80,7 @@ python -m playwright install chromium
 python -m jobs_crawler learn --site sgs
 python -m jobs_crawler learn --site bureau_veritas
 python -m jobs_crawler replay --site sgs --headed
-python -m jobs_crawler replay --site bureau_veritas --headless --max-details 500
+python -m jobs_crawler replay --site bureau_veritas --headed --max-details 500
 ```
 
 ## Commands
@@ -94,7 +96,7 @@ Supported site keys: `sgs`, `bureau_veritas`.
 
 Useful options:
 - `--url <URL>`: override the configured start URL for a learning or replay run.
-- `--headed`: show Chromium during replay; default is headless.
+- `--headed`: show Chromium during replay; always visible.
 - `--max-pages 100`: cap pagination traversal.
 - `--max-details 500`: cap job-detail visits.
 - `--skip-details`: collect listing cards without opening each individual job.
@@ -207,7 +209,7 @@ python -m jobs_crawler list-sites
 python -m jobs_crawler status
 ```
 
-`run` requires a saved playbook for that competitor. For a new portal, use `learn --site <competitor>` first, inspect the saved recording, and validate it with `replay --site <competitor> --headed` before using headless `run`. Competitor aliases such as `bureau-veritas`, `Bureau Veritas`, and `bureau_veritas` resolve to the same registered site key.
+Generic recorder replay requires a saved playbook. SGS and Bureau Veritas run directly. For a new portal, use `learn --site <competitor>` first, inspect the saved recording, and validate it with `replay --site <competitor> --headed` before using `run`. Competitor aliases such as `bureau-veritas`, `Bureau Veritas`, and `bureau_veritas` resolve to the same registered site key.
 
 The Supabase sync is idempotent for current jobs and observation rows. Re-running it updates current vacancy metadata, creates a new run snapshot, and inserts only observations not already present in Supabase. Uploads are tagged `source_type=career_site`; they do not overwrite LinkedIn-sourced records.
 
