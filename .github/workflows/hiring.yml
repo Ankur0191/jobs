@@ -24,20 +24,17 @@ jobs:
           python-version: '3.12'
           cache: pip
       - run: pip install -q -r requirements.txt
-      - name: Verify configuration
+      - name: Check routing and skip behavior on workflow edits
+        if: github.event_name == 'push'
+        run: python -m unittest discover -s tests
+      - name: Daily insert-only collection
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          CRAWL_CHANNEL: chrome
         run: |
-          python - <<'PY'
-          from jobs_crawler.supabase_sync import _client
-          c = _client()
-          for r in c.get('competitors?select=slug,status,is_tracked&order=slug'):
-              print(r)
-          for table in ['competitors?select=crawl_options','crawl_history?select=status','crawl_versions?select=fingerprint','hiring_jobs?select=competitor_id,external_job_id,canonical_url','career_jobs?select=company_id,external_job_id,canonical_url']:
-              try:
-                  c.get(table+'&limit=0')
-                  print(table, 'available')
-              except RuntimeError as exc:
-                  print(table, getattr(exc.__cause__, 'code', None))
-          PY
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            python -m jobs_crawler.scheduled --check
+          else
+            python -u -m jobs_crawler.scheduled
+          fi
