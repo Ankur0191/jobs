@@ -18,6 +18,8 @@ def canonical(url):
         raise ValueError("Expected a public HTTPS job URL")
     query = sorted((k, v) for k, v in parse_qsl(u.query, keep_blank_values=True)
                    if not k.lower().startswith("utm_") and k.lower() not in {"gclid", "fbclid", "gh_src", "trk", "referrer", "trackingid"})
+    if u.hostname == "applus.wd3.myworkdayjobs.com" and "/job/" in u.path:
+        query = [(k, v) for k, v in query if k.lower() != "locations"]
     return urlunsplit(("https", u.hostname, u.path, urlencode(query), u.fragment if "/" in u.fragment else ""))
 
 
