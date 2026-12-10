@@ -33,18 +33,6 @@ def check(key):
                             example = row
                 except Exception as exc:
                     report["error"] = str(exc).splitlines()[0][:130]
-                    if not page.is_closed():
-                        report["diagnostics"] = page.evaluate(r"""()=>({
-                          text:document.body.innerText.slice(0,200),
-                          buttons:[...document.querySelectorAll('button,a[role=button]')].filter(a=>a.offsetWidth>0 && /reject|accept|decline|cookie|deny|more|necessary|next/i.test(a.innerText)).slice(0,10).map(a=>a.innerText.slice(0,45))
-                        })""")
-                if not report.get("complete") and not attempt and not page.is_closed():
-                    report["nav"] = page.evaluate(r"""()=>({
-                       frames:[...document.querySelectorAll('iframe')].map(x=>x.src.split('?')[0]).slice(0,5),
-                       anchors:[...document.links].filter(a=>a.offsetWidth && a.innerText.trim().length>9).slice(0,6).map(a=>[a.innerText.slice(0,40),a.href.split('?')[0].slice(0,110),a.className.toString().slice(0,55)]),
-                       tail:document.body.innerText.slice(-350),
-                       buttons:[...document.querySelectorAll('button')].filter(x=>x.offsetWidth).map(x=>x.innerText.trim().slice(0,40)).filter(Boolean).slice(-10)
-                    })""")
                 report["unique"] = len(current)
                 if attempt:
                     report["unchanged"] = sum(previous.get(k)==v for k,v in current.items())
@@ -71,9 +59,14 @@ def check(key):
             browser.close()
             result["seconds"] = round(time.monotonic()-started,1)
             print("RESULT",json.dumps(result,ensure_ascii=False),flush=True)
+        return result
 
 
 if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=4) as pool:
         sites = os.getenv("PROBE_SITES", "").split() or ROUTES
-        list(pool.map(check, sites))
+        results = list(pool.map(check, sites))
+        failed = [r["source"] for r in results if len(r["passes"]) != 2
+                  or not r.get("detail_chars") or any(p.get("error") or not p["unique"] for p in r["passes"])]
+        if failed:
+            raise SystemExit("Unverified samples: " + ", ".join(failed))
