@@ -61,6 +61,9 @@ jobs:
       - name: Reconcile limited-scope boards
         if: inputs.scoped || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[scoped]'))
         run: python -u -m tests.scoped_boards
+      - name: Reconcile Bureau Veritas offsets
+        if: github.event_name == 'push' && startsWith(github.event.head_commit.message, '[phenom]')
+        run: python -c "from tests.full_boards import check; raise SystemExit(int(not check('bureau_veritas')))"
       - name: Full read-only dedicated collectors
         if: inputs.dedicated || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[dedicated]'))
         run: python -u -m tests.full_boards
