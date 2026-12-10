@@ -60,3 +60,24 @@ class Pipeline(unittest.TestCase):
         run()
         self.assertEqual(len(db.writes), 44)
         self.assertEqual(calls[44:], ["https://example.org/job/41"])
+
+    def test_global_pagination_rejects_duplicates(self):
+        from jobs_crawler.adapters.dedicated import global_phenom
+        page = Mock()
+        a = {"jobId": "A", "title": "Engineer"}
+        b = {"jobId": "B", "title": "Auditor"}
+        for last, valid in ((a,False),(b,True)):
+            payloads = [dict(totalHits=2, pageFrom="0", jobs=[a]),
+                        dict(totalHits=1, pageFrom="1", jobs=[last])]
+            with patch("jobs_crawler.adapters.dedicated.bv._read_page_payload", side_effect=payloads):
+                if valid:
+                    self.assertEqual(len(global_phenom(page, {})), 2)
+                else:
+                    with self.assertRaisesRegex(RuntimeError,"unique count"):
+                        global_phenom(page, {})
+
+    def test_source_override(self):
+        co = company("applus")
+        co["crawl_options"] = {"url":"https://example.org/custom", "links":"a.job", "total":"#count"}
+        self.assertEqual(daily.board_keys(co), ("applus",))
+        self.assertFalse(daily.config_for(co)["reviewed_route"])
