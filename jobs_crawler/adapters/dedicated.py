@@ -9,13 +9,28 @@ from .routes import route
 from ..registry import SGS_DISCOVERY_URL
 
 
+class ResultDrift(RuntimeError):
+    """The portal returned a moving or inconsistent result set."""
+
+
 def global_phenom(page, stats):
+    try:
+        return _phenom_pass(page, stats)
+    except ResultDrift as exc:
+        # Discard the entire inconsistent snapshot. Never union different runs.
+        stats["discarded"] = str(exc)
+        print("Retrying Phenom discovery", stats, flush=True)
+        page.wait_for_timeout(3000)
+        return _phenom_pass(page, stats)
+
+
+def _phenom_pass(page, stats):
     """Use a single unfiltered result scope. An empty or duplicated page fails closed."""
     base = route("bureau_veritas")[0]
     offset, expected = 0, None
     found = {}
     for number in range(1, 501):
-        url = base if not offset else f"{base}?from={offset}&s=1"
+        url = f"{base}?from={offset}&s=1"
         for attempt in range(2):
             response = page.goto(url, wait_until="commit", timeout=35000)
             if not response or not response.ok:
@@ -30,17 +45,21 @@ def global_phenom(page, stats):
                 pass
             page.wait_for_timeout(1200)
         else:
-            raise RuntimeError(f"Missing Phenom page at offset {offset}")
+            raise ResultDrift(f"Missing Phenom page at offset {offset}")
         if expected is None:
             expected = data["totalHits"]
             if not expected:
                 raise RuntimeError("Missing Phenom total")
             stats.update(expected=expected, method="phenom_global")
+        if data["totalHits"] != expected:
+            raise ResultDrift(f"Total changed at {offset} from {expected} to {data['totalHits']}")
         for job in data["jobs"]:
             row, _ = bv._normalize(job)
             identity = row["job_id"]
             if not identity or not row["title"] or not row["url"]:
                 raise ValueError("Invalid Phenom listing")
+            if identity in found:
+                raise ResultDrift(f"Phenom unique count mismatch at offset {offset}")
             found[identity] = row
         offset += len(data["jobs"])
         stats.update(pages=number, unique=len(found), received=offset)
@@ -48,7 +67,7 @@ def global_phenom(page, stats):
             print("Phenom progress", stats, flush=True)
         if offset >= expected:
             if offset != expected or len(found) != expected:
-                raise RuntimeError(f"Phenom unique count mismatch {stats}")
+                raise ResultDrift(f"Phenom unique count mismatch at {offset}")
             stats["coverage"] = "count_matched"
             return list(found.values())
         page.wait_for_timeout(250)
