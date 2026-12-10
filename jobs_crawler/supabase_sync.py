@@ -374,7 +374,7 @@ def _get_or_create_career_source(
         "homepage_url": competitor.get("website") or ("https://" + competitor["domain"]),
         "source_type": source_type,
         "source_url": source_url,
-        "discovery_url": source_url,
+        "discovery_url": config.get("discovery_url", source_url),
         "status": "active",
         "next_refresh_at": _iso(_now() + timedelta(hours=24)),
         "metadata": metadata,
