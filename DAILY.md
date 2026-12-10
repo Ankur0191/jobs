@@ -4,25 +4,31 @@ Base 2309758 contains no Actions workflow, tests, DDL, recordings or production 
 
 | Source | Baseline | Daily strategy and remaining check |
 |---|---|---|
-| SGS | Six accordion departments | Preserve expansion, compare requisitions, check SmartRecruiters detail selectors |
-| Bureau Veritas | Phenom payloads | Preserve category completeness checks, verify full descriptions versus teasers |
+| SGS | Six accordion departments | Check all six sections or report the SmartRecruiters fallback as scoped |
+| Bureau Veritas | Phenom payloads | Traverse unfiltered offsets and reconcile unique requisitions. Use teasers for revision detection only |
 | DEKRA | Search URL | Check jobTitle-link and numbered pagination |
 | TÜV SÜD | Filtered pageNumber URL | Validate rendered links and forward control |
 | DNV | Business unit query | Verify all filters and pagination |
 | TÜV Rheinland | Locale landing page | Confirm canonical board and language |
 | Intertek | Landing page | Confirm external ATS and employer boundary |
-| Applus+ | Landing page | Check regional coverage |
+| Applus+ | Landing page | Track corporate, North America and IDIADA separately |
 | Kiwa | Careers portal | Verify card links and pagination |
 | Cotecna | Media site | Verify board redirect |
 | MISTRAS Group | Company page | Verify external board |
 
 Additional candidates use configurable SuccessFactors, Lever, Greenhouse, Workday, Oracle or custom DOM profiles. Require an advertised count selector (total) or a verified end marker (terminal) before accepting a run. Set scroll true for infinite scroll. Custom boards also require links. See [live evidence](LIVE.md) for board-specific results. The Intertek site linked directly to Oracle CX_2001. Reviewed routes live in jobs_crawler/adapters/routes.py. Use crawl_options.url with custom selectors for an explicit override. Only the configured active rows define the production cohort.
 
+## Recovery and scope
+
+Run python -m jobs_crawler.daily only against a reviewed database. Discovery must finish before detail processing begins. Each batch of up to 40 accepted jobs commits with its fingerprints. A later detail failure leaves completed batches intact and records partial if anything was written. Five consecutive detail failures stop that source. The next pass compares listings again and retries missing records. Never infer closure from absence.
+
+Applus+ fans out from one tracked row unless crawl_options.url specifies a single override. Each board has its own history and source. Cotecna, North America and IDIADA require two identical URL sets with terminal evidence. These produce scoped results. The SGS fallback uses a stable footer and has no independent total. Scoped runs cannot certify full employer coverage. Do not sum regions as unique global vacancies.
+
 ## Deployment gates
 
 1. Inspect staging competitors and job tables against schemas/daily.sql. Confirm UUID keys, existing conflict constraints and service role access. Apply the additive migration in staging. The function assumes the columns used by the legacy uploader. Never put secrets in crawl_options. Restrict configuration writes to trusted administrators and isolate runner egress from private networks.
-2. Verify active flags. Rows with active or is_active false, non-active status or crawl_options.enabled false are excluded. Without those columns set enabled true explicitly. Supply name, slug, organization_id, domain and careers_url. For example crawl_options can be {"enabled":true,"url":"https://example.org/openings","links":"a.vacancy","next":"button.next","total":"#result-count"}. Use an employer-specific board. SGS and BV default to their filtered registry URLs. Other slugs need no code for supported public boards. Custom portals may need new adapters.
-3. Scheduling is disabled. The branch push check runs on workflow or probe edits. Public browser probes require the live_probe dispatch option or an explicitly labeled [live-probe] review push for the targeted subset. No production credentials are passed to validation. It uses preinstalled headless Chrome. For local checks run python -m unittest discover -s tests -v and CRAWL_CHANNEL=chrome python -m tests.smoke with Chrome installed.
+2. Verify active flags. Require status active, is_tracked true and crawl_options.enabled omitted or true. Supply name, slug, organization_id, domain and careers_url. For example crawl_options can be {"enabled":true,"url":"https://example.org/openings","links":"a.vacancy","next":"button.next","total":"#result-count"}. Use an employer-specific board. SGS and BV retain registry source identities. The actual discovery URL is recorded separately. Other slugs need no code for supported public boards. Custom portals may need new adapters.
+3. Scheduling is disabled. The branch push check runs on edits to daily.yml on the review branch. Public browser probes require the live_probe dispatch option or an explicitly labeled [live-probe] review push for the targeted subset. No production credentials are passed to validation. It uses preinstalled headless Chrome. For local checks run python -m unittest discover -s tests -v and CRAWL_CHANNEL=chrome python -m tests.smoke with Chrome installed.
 4. The staging environment requires STAGING_PROJECT_REF as a GitHub variable and STAGING_SUPABASE_URL and STAGING_SUPABASE_SERVICE_ROLE_KEY as separate secrets. The repository SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY refer to production and must never be used for staging. Use a dedicated staging project. The known legacy default project is blocked. Run only the guard block through end $guard$ in the staging SQL Editor first, followed by rollback. Review the database types, policies and foreign keys separately. After review and migration, run python -m jobs_crawler.staging with these variables or select staging in manual dispatch once the workflow is available on the default branch. The runner restricts writes to one SGS and Bureau Veritas pair in one organization, executes two passes and checks stable IDs, timestamps, job hashes and skip counts. A legitimate new vacancy between passes fails the strict comparison and requires review.
 5. Compare coverage with each employer's published totals and inspect sampled rows in both tables. Confirm the second run skips unchanged records, a changed card triggers one update, first_seen_at is preserved, and a failed transaction leaves no checkpoint. Add and deactivate a staging company. Inspect crawl_history stats and stale running rows after interruption. Failed sources turn the workflow red. Disable the workflow to stop ingestion.
 
