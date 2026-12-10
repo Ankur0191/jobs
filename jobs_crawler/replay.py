@@ -380,6 +380,7 @@ def replay_site(
                 report["actions_total"] = len(DEPARTMENTS)
                 for index, department in enumerate(DEPARTMENTS, start=1):
                     try:
+                        before_department = len(all_jobs)
                         def save_sgs_checkpoint(
                             phase: str, click_number: int, state: dict,
                             article: Any, start_index: int
@@ -416,6 +417,9 @@ def replay_site(
                             department,
                             on_progress=save_sgs_checkpoint,
                         )
+                        expansion["unique_collected"] = len(all_jobs) - before_department
+                        if expansion["unique_collected"] != expansion["expected_job_cards"]:
+                            expansion.update(exhausted=False, stop_reason="unique_count_mismatch")
                         report["sgs_department_expansions"].append(expansion)
 
                         if expansion["exhausted"]:
