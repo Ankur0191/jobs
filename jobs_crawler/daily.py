@@ -10,11 +10,12 @@ from urllib.error import HTTPError, URLError
 from playwright.sync_api import sync_playwright
 
 from . import supabase_sync as db
-from .adapters.board import cards, canonical, enrich, visit, portal_config
-from .adapters.routes import ROUTES, route, verified_cards, detail_config
+from .adapters.board import cards, canonical, enrich, portal_config
+from .adapters.routes import ROUTES, route, verified_cards, detail_config, SCOPES
 from .registry import SITES, SGS_DISCOVERY_URL, SGS_URL, normalize_site_key
 from .replay import replay_site
 from .storage import normalize_job
+from .structured import structure
 
 
 def retry(fn, *args):
@@ -54,8 +55,16 @@ def active(client):
         yield company
 
 
-def config_for(company):
+def board_keys(company):
     key = normalize_site_key(company["slug"])
+    opts = company.get("crawl_options") or {}
+    if key == "applus" and not opts.get("url"):
+        return ("applus", "applus_na", "applus_idiada")
+    return (key,)
+
+
+def config_for(company, board=None):
+    key = board or normalize_site_key(company["slug"])
     base = SITES.get(key, {})
     opts = company.get("crawl_options") or {}
     special = key in ("sgs", "bureau_veritas")
@@ -65,7 +74,7 @@ def config_for(company):
         opts = {"links": links, "next": more, **opts}
     url = url or company.get("careers_url") or base.get("start_url")
     canonical(url or "")
-    return {**base, "reviewed_route": key in ROUTES and not (company.get("crawl_options") or {}).get("url"), "key": key, "company": company["name"], "start_url": url,
+    return {**base, "scope": SCOPES.get(key, "configured_board"), "reviewed_route": key in ROUTES and not (company.get("crawl_options") or {}).get("url"), "key": key, "company": company["name"], "start_url": url,
             "adapter": key if special else "board", "portal": base.get("portal", "website"),
             **({} if special else portal_config(url, opts))}
 
@@ -115,7 +124,7 @@ def bootstrap(client, cid, source, candidates):
     return seed
 
 
-def process(client, company, cfg, rows, detail, stats):
+def process(client, company, cfg, rows, detail, stats, *, checkpoint_batches=False):
     cid = company["id"]
     rows = list(rows)  # finish pagination and verify counts before touching Supabase
     if not rows:
@@ -125,6 +134,13 @@ def process(client, company, cfg, rows, detail, stats):
         client, f"crawl_versions?competitor_id=eq.{cid}&select=external_job_id,fingerprint&order=external_job_id")}
     seen = set()
     pending = []
+    consecutive_failures = 0
+
+    def commit(batch):
+        if batch:
+            retry(client.request, "POST", "rpc/commit_job_batch", {"batch": batch})
+            stats["written"] += len(batch)
+
     stream = iter(rows)
     while chunk := list(islice(stream, 40)):
         batch = []
@@ -150,6 +166,7 @@ def process(client, company, cfg, rows, detail, stats):
                     detail(row)
                 if not str(row.get("title") or "").strip() or not str(row.get("description_raw") or "").strip():
                     raise ValueError("Incomplete job")
+                structure(row, cfg)
                 now = db._iso()
                 args = (row, {}, cfg["key"], cfg, company)
                 h = db._make_job_payload(*args, now)
@@ -158,19 +175,26 @@ def process(client, company, cfg, rows, detail, stats):
                     payload["id"] = db._stable_uuid(scope, identity)
                     payload["last_changed_at"] = now
                 batch.append({"h": h, "c": c, "fingerprint": fingerprint})
+                consecutive_failures = 0
             except Exception as exc:
                 stats["failed"] += 1
+                consecutive_failures += 1
                 print("Rejected listing", type(exc).__name__)
-        pending.extend(batch)
+                if checkpoint_batches and consecutive_failures >= 5:
+                    commit(batch)
+                    raise RuntimeError("Five consecutive invalid details") from exc
+        if checkpoint_batches:
+            commit(batch)
+        else:
+            pending.extend(batch)
     if not seen or stats["failed"]:
         raise RuntimeError("Empty or partial crawl")
     for batch in db._chunks(pending, 40):
-        retry(client.request, "POST", "rpc/commit_job_batch", {"batch": batch})
-        stats["written"] += len(batch)
+        commit(batch)
 
 
-def crawl(client, company, stats):
-    cfg = config_for(company)
+def crawl(client, company, stats, board=None):
+    cfg = config_for(company, board)
     key = cfg["key"]
     if cfg["adapter"] != "board":
         collected = []
@@ -178,27 +202,27 @@ def crawl(client, company, stats):
         replay_site(key, navigation, headless=True, skip_details=True, on_listings=collected.extend)
         rows = [normalize_job(r, company["name"], cfg["start_url"]) for r in collected]
         if key == "bureau_veritas":
-            return process(client, company, cfg, rows, None, stats)
+            # A Phenom teaser is a change signal, never the full job description.
+            for row in rows:
+                row["revision"] = row.pop("description_raw", None)
+                row["attributes"] = {"job_seq_no": row.get("attributes", {}).get("jobSeqNo")}
     with sync_playwright() as pw:
         browser = pw.chromium.launch(headless=True, channel=os.getenv("CRAWL_CHANNEL"))
         context = browser.new_context()
         page = context.new_page()
-        if key == "sgs":
-            def detail(row):
-                visit(page, row["job_url"])
-                row["description_raw"] = page.locator(
-                    '[itemprop="description"],#st-jobDescription,.job-description'
-                ).first.inner_text(timeout=10000)
-        else:
+        if cfg["adapter"] == "board":
             if cfg.get("reviewed_route"):
-                rows = verified_cards(context.new_page(), key)
+                rows = verified_cards(context.new_page(), key, stats)
             elif not cfg.get("links") or not (cfg.get("terminal") or cfg.get("total")):
                 raise RuntimeError("Board requires verified selectors and terminal evidence")
             else:
                 rows = cards(context.new_page(), cfg)
-            def detail(row):
-                enrich(page, row, detail_config(key, cfg))
-        process(client, company, cfg, rows, detail, stats)
+        def detail(row):
+            enrich(page, row, detail_config(key, cfg))
+            if len(row.get("description_raw", "").strip()) < 100:
+                raise ValueError("Insufficient job description")
+
+        process(client, company, cfg, rows, detail, stats, checkpoint_batches=True)
         browser.close()
 
 
@@ -213,17 +237,22 @@ def main():
 def run_sources(client, companies):
     results = {}
     failures = 0
-    for company in companies:
+    for company, board in ((c, b) for c in companies for b in board_keys(c)):
         run = str(uuid.uuid4())
-        stats = dict(seen=0, skipped=0, written=0, failed=0)
+        stats = dict(board=board, seen=0, skipped=0, written=0, failed=0)
         status = "failed"
         try:
             client.insert_one("crawl_history", dict(run_id=run, competitor_id=company["id"], status="running"))
-            crawl(client, company, stats)
-            status = "complete"
-            results[company["slug"]] = stats
+            started = time.monotonic()
+            crawl(client, company, stats, board)
+            stats["seconds"] = round(time.monotonic() - started, 2)
+            status = "scoped" if stats.get("coverage") == "scoped" else "complete"
+            label = company["slug"] if len(board_keys(company)) == 1 else board
+            results[label] = stats
         except Exception as exc:
             stats["error"] = type(exc).__name__
+            if stats["written"]:
+                status = "partial"
             failures += 1
         try:
             retry(client.patch, "crawl_history?run_id=eq." + run,
