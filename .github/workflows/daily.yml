@@ -2,9 +2,13 @@ name: Hiring validation
 on:
   push:
     branches: [rivalmap/daily-discovery]
-    paths: [.github/workflows/daily.yml, jobs_crawler/probe.py]
+    paths: [.github/workflows/daily.yml]
   workflow_dispatch:
     inputs:
+      local_samples:
+        description: Test public samples twice using disposable PostgreSQL
+        type: boolean
+        default: false
       dedicated:
         description: Check full SGS and Bureau Veritas discovery without Supabase
         type: boolean
@@ -48,7 +52,7 @@ jobs:
             sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d hiring_fixture
       - name: Verify requisitions and URL identities across processes
         env:
-          LOCAL_LIVE_SAMPLE: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-sample]') }}
+          LOCAL_LIVE_SAMPLE: ${{ inputs.local_samples || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[live-sample]')) }}
         run: bash tests/local_rest.sh
       - name: Full read-only dedicated collectors
         if: inputs.dedicated || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[dedicated]'))
