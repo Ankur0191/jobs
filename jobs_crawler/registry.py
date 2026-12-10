@@ -11,6 +11,10 @@ SGS_URL = (
     "%7CSales%2C%20Customer%20Support%7CShared%20Services%20Center&page=1"
 )
 
+# Keep SGS_URL as the existing database source identity. The browser only needs
+# the six department facets and must include new contract types automatically.
+SGS_DISCOVERY_URL = SGS_URL.split("?")[0] + "?Department=" + SGS_URL.split("&Department=")[1]
+
 BUREAU_VERITAS_URL = "https://jobs.bureauveritas.com/gb/en"
 DEKRA_URL = (
     "https://careers.dekra.com/search/?searchby=distance&createNewAlert=false&q="
