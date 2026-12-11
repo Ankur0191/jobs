@@ -154,7 +154,7 @@ def ukg_description(page):
           }
           return '';
         }""")
-        if re.search(r"responsibilit|qualificat|experience|requirements|duties|training|skills|education", text, re.I):
+        if re.search(r"responsibilit|qualificat|experience|requirements|duties|training|skills|education|responsabilités|compétences|certification|technicians?|inspection|shift availability", text, re.I):
             return text
         page.wait_for_timeout(500)
     raise ValueError("No substantive UKG description")
@@ -206,6 +206,16 @@ def _enrich(page, row, config=None):
     if len(jobs) > 1:
         raise ValueError("Ambiguous JobPosting")
     job = jobs[0] if jobs else {}
+    if host == "jobs.tuvsud.com" and len(str(job.get("description") or "").strip()) < 100:
+        # SuccessFactors renders empty slots before and after the actual description.
+        handle = page.wait_for_function("""sel => {
+            const parts = [...document.querySelectorAll(sel)]
+                .filter(e => e.getClientRects().length)
+                .map(e => (e.innerText || '').trim()).filter(Boolean);
+            const content = [...new Set(parts)].filter(p => !parts.some(q => p !== q && q.includes(p))).join('\\n');
+            return content.length >= 100 && content;
+        }""", arg=fallback, timeout=8000)
+        job["description"] = handle.json_value()
     if not str(job.get("description") or "").strip():
         description = page.locator(fallback).first.inner_text(timeout=8000).strip()
         if len(description) < 100 or description.lower() in {"description", "job description"}:
