@@ -48,25 +48,43 @@ jobs:
           else
             python -u -m jobs_crawler.scheduled
           fi
-      - name: Sample public Oracle job details without credentials
+      - name: Inspect missing details read-only
         if: github.event_name == 'push'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           python - <<'PY'
+          from jobs_crawler import scheduled as s
+          from jobs_crawler.adapters.routes import discover,detail_config,route
           from playwright.sync_api import sync_playwright
-          from jobs_crawler.adapters.routes import discover
-          from jobs_crawler.adapters.board import enrich
-          from jobs_crawler.daily import config_for
-          from jobs_crawler.structured import structure
-          cfg = config_for({"slug":"intertek","name":"Intertek"})
-          with sync_playwright() as pw:
-              browser = pw.chromium.launch(channel="chrome", headless=True)
-              page = browser.new_page()
-              rows = list(discover(page,"intertek",{},limit=1))
-              assert len(rows) >= 3
-              for row in rows[:3]:
-                  enrich(page,row,cfg)
-                  structure(row,cfg)
-                  print("PROBE Intertek description characters",len(row["description_raw"]))
-                  assert len(row["description_raw"]) >= 100
-              browser.close()
+          from concurrent.futures import ThreadPoolExecutor
+          import os
+          db=s.db._client()
+          os.environ.pop("SUPABASE_SERVICE_ROLE_KEY")
+          def inspect(co):
+              cfg=s.daily.config_for(co)
+              k=cfg["key"]
+              known=s.index(db,"hiring_jobs?competitor_id=eq."+co["id"]+"&source_type=eq.career_site")
+              with sync_playwright() as pw:
+                  b=pw.chromium.launch(channel="chrome")
+                  page=b.new_page()
+                  if k=="applus":
+                      r=page.goto(route(k)[0])
+                      print("PROBE",k,r.status,r.headers.get("retry-after"))
+                      return
+                  count=0
+                  for row in discover(b.new_page(),k,{},limit={"tuv_sud":4,"mistrasgroup":3,"tuv_rheinland":28}[k]):
+                      if s.keys(row).intersection(known): continue
+                      count+=1
+                      try:
+                          s.daily.enrich(page,row,detail_config(k,cfg))
+                          s.structure(row,cfg)
+                          if len(row["description_raw"])<100: raise ValueError("short")
+                      except ValueError as exc:
+                          print("PROBE",k,str(exc)[:90],row["job_url"][:160],len(row.get("description_raw") or ""),page.evaluate("""()=>[...document.querySelectorAll('main *,[class*=description],[itemprop=description],article,section')].filter(e=>e.innerText?.length>100&&e.children.length<12).map(e=>[e.tagName,e.className?.toString().slice(0,55),e.innerText.length]).slice(0,14)"""),flush=True)
+                      if count>=6: break
+                  print("PROBE",k,count)
+          with ThreadPoolExecutor(3) as pool:
+              list(pool.map(inspect,[co for co in s.tracked(db) if co["slug"] in ("tuv-sud","mistrasgroup","tuv-rheinland","applus")]))
           PY
