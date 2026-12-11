@@ -46,6 +46,11 @@ def insert(client, table, conflict, rows):
                     prefer="resolution=ignore-duplicates,return=minimal"))
 
 
+def missing_description(cfg, row):
+    return (cfg["key"] == "tuv_rheinland" and
+            str(row.get("description_raw") or "").strip().upper() in {"NA", "N/A"})
+
+
 def ingest(client, company, cfg, rows, detail, stats, **kwargs):
     rows = list(rows)
     if not rows:
@@ -129,6 +134,9 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
             if c:
                 c["id"] = db._stable_uuid(source["id"], row["job_id"])
         except Exception as exc:
+            if isinstance(exc, ValueError) and missing_description(cfg, row):
+                stats["unavailable"] = stats.get("unavailable", 0) + 1
+                continue
             errors += 1
             stats["failed"] += 1
             reasons = stats.setdefault("rejections", {})
@@ -157,6 +165,8 @@ def collect(company):
         stats = {"phase":"discovery"}
         try:
             daily.crawl(client, company, stats, board, processor=ingest)
+            if stats.get("unavailable"):
+                print(f"::warning::{board} has {stats['unavailable']} explicit NA descriptions. Withheld from storage.")
             if stats["deferred"]:
                 print(f"::warning::{board} deferred {stats['deferred']} jobs to next pass")
             if stats["failed"]:
