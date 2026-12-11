@@ -48,43 +48,16 @@ jobs:
           else
             python -u -m jobs_crawler.scheduled
           fi
-      - name: Inspect missing details read-only
+      - name: Check public detail layouts
         if: github.event_name == 'push'
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           python - <<'PY'
-          from jobs_crawler import scheduled as s
-          from jobs_crawler.adapters.routes import discover,detail_config,route
           from playwright.sync_api import sync_playwright
-          from concurrent.futures import ThreadPoolExecutor
-          import os
-          db=s.db._client()
-          os.environ.pop("SUPABASE_SERVICE_ROLE_KEY")
-          def inspect(co):
-              cfg=s.daily.config_for(co)
-              k=cfg["key"]
-              known=s.index(db,"hiring_jobs?competitor_id=eq."+co["id"]+"&source_type=eq.career_site")
-              with sync_playwright() as pw:
-                  b=pw.chromium.launch(channel="chrome")
-                  page=b.new_page()
-                  if k=="applus":
-                      r=page.goto(route(k)[0])
-                      print("PROBE",k,r.status,r.headers.get("retry-after"))
-                      return
-                  count=0
-                  for row in discover(b.new_page(),k,{},limit={"tuv_sud":4,"mistrasgroup":3,"tuv_rheinland":28}[k]):
-                      if s.keys(row).intersection(known): continue
-                      count+=1
-                      try:
-                          s.daily.enrich(page,row,detail_config(k,cfg))
-                          s.structure(row,cfg)
-                          if len(row["description_raw"])<100: raise ValueError("short")
-                      except ValueError as exc:
-                          print("PROBE",k,str(exc)[:90],row["job_url"][:160],len(row.get("description_raw") or ""),page.evaluate("""()=>[...document.querySelectorAll('main *,[class*=description],[itemprop=description],article,section')].filter(e=>e.innerText?.length>100&&e.children.length<12).map(e=>[e.tagName,e.className?.toString().slice(0,55),e.innerText.length]).slice(0,14)"""),flush=True)
-                      if count>=6: break
-                  print("PROBE",k,count)
-          with ThreadPoolExecutor(3) as pool:
-              list(pool.map(inspect,[co for co in s.tracked(db) if co["slug"] in ("tuv-sud","mistrasgroup","tuv-rheinland","applus")]))
+          with sync_playwright() as pw:
+              page=pw.chromium.launch(channel="chrome").new_page()
+              for url in ["https://jobs.tuv.com/en/job/Student-Worker_Intern-Shanghai/c3141","https://jobs.tuvsud.com/job/Sales-Engineer-Renewable-Energy-Cairo-Egypt/7973-en_US","https://jobs.tuvsud.com/job/QC-Electrical-Inspector-%28IS-Abu-Dhabi%29/6649-en_US","https://jobs.tuvsud.com/job/Inspection-Engineer-I&amp;I-LCC-Bahrain/9017-en_US","https://jobs.tuvsud.com/job/Principal-Engineer%E4%B8%BB%E4%BB%BB%E9%A1%B9%E7%9B%AE%E5%B7%A5%E7%A8%8B%E5%B8%88%28%E5%8E%8B%E5%8A%9B%E5%AE%B9%E5%99%A8%29/9079-en_","https://jobs.tuvsud.com/job/Sales-Engineer/9038-en_US","https://jobs.tuvsud.com/job/2027-campus-Associate-Project-Engineer/9067-en_US","https://jobs.tuv.com/en/job/Project-Engineer-Testing-Shanghai/c3083","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=27d45411-5f71-4b96-8dbd-b77df19d49c9","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=23ab3a0a-aa92-436c-a27a-2d726560e760","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=662b1817-51f4-4d1c-afde-1ecf3fc3cb66"]:
+                  page.goto(url,wait_until="domcontentloaded")
+                  page.wait_for_timeout(1700)
+                  body=page.locator("body").inner_text()
+                  print("PROBE",url[-15:],len(body),repr(body[0:450] if "ultipro" not in url else body.split("Description")[-1][:350]),page.locator("[itemprop=description],.jobdescription,[data-testid=jobDescription]").evaluate_all("els=>els.map(e=>[e.className,e.innerText.length,e.textContent.length])"))
           PY
