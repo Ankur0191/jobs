@@ -73,12 +73,33 @@ def dismiss(page):
             return
 
 
+def retry_interval(value):
+    """Honor Retry-After seconds and HTTP dates. Leave long delays for the next run."""
+    from email.utils import parsedate_to_datetime
+    from math import ceil
+    from time import time
+    if not value:
+        return 15
+    try:
+        if value.isdigit():
+            return int(value)
+        return max(0, ceil(parsedate_to_datetime(value).timestamp() - time()))
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 def discover(page, key, report, limit=100):
     import re
     from urllib.parse import parse_qsl, urlencode, urlsplit
     from .board import canonical
     url, selector, more = route(key)
     response = page.goto(url, wait_until="domcontentloaded", timeout=24000)
+    if response and response.status == 429:
+        delay = retry_interval(response.headers.get("retry-after"))
+        print("Rate limited", key, "retry delay in seconds", delay, flush=True)
+        if delay is not None and delay <= 60:
+            page.wait_for_timeout(max(1, delay) * 1000)
+            response = page.goto(url, wait_until="domcontentloaded", timeout=24000)
     report["http"] = response.status if response else 0
     if not response or not response.ok:
         raise RuntimeError("Board HTTP " + str(report["http"]))
