@@ -59,7 +59,10 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
     previous = index(client, career)
     source = None
     pending = []
-    deadline = time.monotonic() + 300
+    # Extra backfill time only for boards with a large unsaved queue.
+    backlog = sum(not known.intersection(keys(row)) for row in rows)
+    stats["detail_budget_seconds"] = min(600, max(300, backlog * 3))
+    deadline = time.monotonic() + stats["detail_budget_seconds"]
     errors = 0
     stats.update(seen=len(rows), skipped=0, written=0, failed=0, deferred=0)
 
@@ -128,7 +131,15 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
         except Exception as exc:
             errors += 1
             stats["failed"] += 1
-            print(cfg["key"], "invalid detail", type(exc).__name__)
+            reasons = stats.setdefault("rejections", {})
+            reason = type(exc).__name__
+            if isinstance(exc, ValueError) and str(exc) in {
+                "Short description", "Insufficient job description", "Ambiguous JobPosting",
+                "No substantive UKG description", "Description is missing or too short for ingestion",
+                "Missing title or description", "Expected a public HTTPS job URL",
+            }:
+                reason = str(exc)
+            reasons[reason] = reasons.get(reason, 0) + 1
             continue
         errors = 0
         known.update(ids | keys(row))
