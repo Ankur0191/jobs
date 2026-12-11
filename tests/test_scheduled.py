@@ -74,3 +74,24 @@ class Scheduled(unittest.TestCase):
         client.patch.assert_called_once()
         self.assertIn("status=eq.empty", client.patch.call_args.args[0])
         self.assertEqual(client.patch.call_args.args[1]["status"], "active")
+
+    def test_rate_limit_delay(self):
+        from jobs_crawler.adapters.routes import retry_interval
+        self.assertEqual(retry_interval("130"), 130)
+        self.assertEqual(retry_interval(None), 15)
+        self.assertIsNone(retry_interval("unknown"))
+        self.assertEqual(retry_interval("Sun, 06 Nov 1994 08:49:37 GMT"), 0)
+
+    def test_large_backfill_and_rejection_counts(self):
+        client = Mock()
+        client.get.return_value = []
+        co = company("tuv-sud")
+        cfg = s.daily.config_for(co)
+        rows = [dict(title="Tester", job_url=f"https://example.org/job/{i}") for i in range(220)]
+        stats = {}
+        with patch.object(s.db, "_get_or_create_career_source", return_value={"id":"source"}):
+            s.ingest(client, co, cfg, rows, Mock(side_effect=ValueError("Short description")), stats)
+        self.assertEqual(stats["detail_budget_seconds"], 600)
+        self.assertEqual(stats["rejections"], {"Short description":5})
+        self.assertEqual(stats["deferred"], 215)
+        client.request.assert_not_called()
