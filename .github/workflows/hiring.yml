@@ -48,16 +48,29 @@ jobs:
           else
             python -u -m jobs_crawler.scheduled
           fi
-      - name: Check public detail layouts
+      - name: Verify rejected public samples
         if: github.event_name == 'push'
         run: |
           python - <<'PY'
           from playwright.sync_api import sync_playwright
+          from jobs_crawler.adapters.routes import detail_config,discover
+          from jobs_crawler.adapters.board import enrich
+          from jobs_crawler.structured import structure
           with sync_playwright() as pw:
               page=pw.chromium.launch(channel="chrome").new_page()
               for url in ["https://jobs.tuv.com/en/job/Student-Worker_Intern-Shanghai/c3141","https://jobs.tuvsud.com/job/Sales-Engineer-Renewable-Energy-Cairo-Egypt/7973-en_US","https://jobs.tuvsud.com/job/QC-Electrical-Inspector-%28IS-Abu-Dhabi%29/6649-en_US","https://jobs.tuvsud.com/job/Inspection-Engineer-I&amp;I-LCC-Bahrain/9017-en_US","https://jobs.tuvsud.com/job/Principal-Engineer%E4%B8%BB%E4%BB%BB%E9%A1%B9%E7%9B%AE%E5%B7%A5%E7%A8%8B%E5%B8%88%28%E5%8E%8B%E5%8A%9B%E5%AE%B9%E5%99%A8%29/9079-en_","https://jobs.tuvsud.com/job/Sales-Engineer/9038-en_US","https://jobs.tuvsud.com/job/2027-campus-Associate-Project-Engineer/9067-en_US","https://jobs.tuv.com/en/job/Project-Engineer-Testing-Shanghai/c3083","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=27d45411-5f71-4b96-8dbd-b77df19d49c9","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=23ab3a0a-aa92-436c-a27a-2d726560e760","https://recruiting.ultipro.com/MIS1008/JobBoard/0e453acf-d578-055d-9df2-f788e73fadcf/OpportunityDetail?opportunityId=662b1817-51f4-4d1c-afde-1ecf3fc3cb66"]:
-                  page.goto(url,wait_until="domcontentloaded")
-                  page.wait_for_timeout(1700)
-                  body=page.locator("body").inner_text()
-                  print("PROBE",url[-15:],len(body),repr(body[0:450] if "ultipro" not in url else body.split("Description")[-1][:350]),page.locator("[itemprop=description],.jobdescription,[data-testid=jobDescription]").evaluate_all("els=>els.map(e=>[e.className,e.innerText.length,e.textContent.length])"))
+                  if "tuv.com/" in url:
+                      page.goto(url,wait_until="domcontentloaded")
+                      print("PROBE Rheinland",page.locator("main").inner_text()[:480].replace("\n"," "))
+                      continue
+                  key="tuv_sud" if "tuvsud" in url else "mistrasgroup"
+                  row=dict(job_url=url,title="Sample")
+                  enrich(page,row,detail_config(key,{}))
+                  structure(row,{"key":key})
+                  print("PROBE",key,len(row["description_raw"]), flush=True)
+                  assert len(row["description_raw"])>=100
+              try:
+                  print("PROBE Applus",len(list(discover(page,"applus",{},limit=1))))
+              except RuntimeError as exc:
+                  print("PROBE Applus",str(exc)[:60])
           PY
