@@ -95,3 +95,19 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(stats["rejections"], {"Short description":5})
         self.assertEqual(stats["deferred"], 215)
         client.request.assert_not_called()
+
+    def test_explicit_na_is_withheld(self):
+        client = Mock()
+        client.get.return_value = []
+        co = company("tuv-rheinland")
+        cfg = s.daily.config_for(co)
+        rows = [dict(title="Tester", job_url="https://jobs.tuv.com/en/job/test/c3083")]
+        stats = {}
+        def detail(row):
+            row["description_raw"] = "NA"
+            raise ValueError("Insufficient job description")
+        with patch.object(s.db, "_get_or_create_career_source", return_value={"id":"source"}):
+            s.ingest(client, co, cfg, rows, detail, stats)
+        self.assertEqual(stats["unavailable"], 1)
+        self.assertEqual(stats["written"], 0)
+        client.request.assert_not_called()
