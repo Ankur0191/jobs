@@ -139,6 +139,10 @@ def ingest(client, company, cfg, rows, detail, stats, **kwargs):
             if c:
                 c["id"] = db._stable_uuid(source["id"], row["job_id"])
         except Exception as exc:
+            if (isinstance(exc, ValueError) and cfg["key"] == "mistrasgroup"
+                    and str(exc) == "Generic employment application"):
+                stats["excluded"] = stats.get("excluded", 0) + 1
+                continue
             if isinstance(exc, ValueError) and missing_description(cfg, row):
                 stats["unavailable"] = stats.get("unavailable", 0) + 1
                 continue
@@ -170,6 +174,8 @@ def collect(company):
         stats = {"phase":"discovery"}
         try:
             daily.crawl(client, company, stats, board, processor=ingest)
+            if stats.get("excluded"):
+                print(f"::warning::{board} excluded {stats['excluded']} generic employment applications.")
             if stats.get("unavailable"):
                 print(f"::warning::{board} has {stats['unavailable']} explicit NA descriptions. Withheld from storage.")
             if stats["deferred"]:
