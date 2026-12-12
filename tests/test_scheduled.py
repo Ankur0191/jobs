@@ -111,3 +111,16 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(stats["unavailable"], 1)
         self.assertEqual(stats["written"], 0)
         client.request.assert_not_called()
+
+    def test_general_application_not_written(self):
+        client = Mock()
+        client.get.return_value = []
+        co = company("mistrasgroup")
+        cfg = s.daily.config_for(co)
+        rows = [dict(title="Employment Application", job_url="https://example.org/job/1")]
+        stats = {}
+        with patch.object(s.db, "_get_or_create_career_source", return_value={"id":"source"}):
+            s.ingest(client, co, cfg, rows, Mock(side_effect=ValueError("Generic employment application")), stats)
+        self.assertEqual(stats["excluded"], 1)
+        self.assertEqual(stats["failed"], 0)
+        client.request.assert_not_called()
