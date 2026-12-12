@@ -47,8 +47,13 @@ def insert(client, table, conflict, rows):
 
 
 def missing_description(cfg, row):
-    return (cfg["key"] == "tuv_rheinland" and
-            str(row.get("description_raw") or "").strip().upper() in {"NA", "N/A"})
+    if cfg["key"] != "tuv_rheinland":
+        return False
+    from .structured import Text
+    parser = Text()
+    parser.feed(str(row.get("description_raw") or ""))
+    parser.close()
+    return " ".join(" ".join(parser.parts).split()).upper() in {"NA", "N/A"}
 
 
 def ingest(client, company, cfg, rows, detail, stats, **kwargs):
