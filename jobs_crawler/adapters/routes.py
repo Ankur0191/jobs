@@ -124,7 +124,18 @@ def discover(page, key, report, limit=100):
     for index in range(limit):
         if key == "tuv_sud":
             page.wait_for_function("s=>document.querySelector(s)?.innerText.trim().length>1", arg=selector, timeout=12000)
+        if key == "dekra":
+            # The server advertises the current page range even while cards hydrate.
+            # Wait until every advertised card has a title before advancing.
+            page.wait_for_function(r"""selector => {
+              const m=document.body.innerText.match(/Results\s+([\d,]+)\s*[-–]\s*([\d,]+)\s+of\s+([\d,]+)/i);
+              if (!m) return false;
+              const count=Number(m[2].replaceAll(',',''))-Number(m[1].replaceAll(',',''))+1;
+              const cards=[...document.querySelectorAll(selector)].filter(a=>a.innerText.trim());
+              return new Set(cards.map(a=>a.href)).size>=count;
+            }""", arg=selector, timeout=12000)
         raw = links.evaluate_all(EXTRACT, key)
+        old_hrefs = [r["job_url"] for r in raw]
         new = {}
         for row in raw:
             if not row["title"] or row["title"].lower() in ("view job","apply","job title","view details"):
@@ -184,11 +195,11 @@ def discover(page, key, report, limit=100):
         if key == "mistrasgroup":
             for _ in range(15):
                 page.wait_for_timeout(450)
-                if set(links.evaluate_all("els=>els.map(a=>a.href)")) - {r["job_url"] for r in raw}:
+                if set(links.evaluate_all("els=>els.map(a=>a.href)")) - set(old_hrefs):
                     break
             continue
         page.wait_for_function("([s,old])=>[...document.querySelectorAll(s)].some(a=>!old.includes(a.href))",
-                               arg=[selector,[r["job_url"] for r in raw]], timeout=8500)
+                               arg=[selector,old_hrefs], timeout=8500)
         page.wait_for_timeout(500)
 
 
@@ -201,8 +212,25 @@ SCOPES = {
 
 
 def verified_cards(page, key, stats=None):
-    report = {}
-    rows = list(discover(page, key, report))
+    # A changing or duplicate page can invalidate a snapshot. Retry DEKRA
+    # from the first page once, and never combine incomplete result sets.
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    for attempt in range(2 if key == "dekra" else 1):
+        report = {}
+        try:
+            rows = list(discover(page, key, report))
+            if key != "dekra" or report.get("complete"):
+                break
+            raise RuntimeError(f"Unverified {key} results: {len(rows)} of {report.get('expected')}")
+        except (RuntimeError, BrowserTimeout) as exc:
+            if stats is not None:
+                stats.update(discovery_pages=len(report.get("pages", [])),
+                             expected=report.get("expected"),
+                             discovery_http=report.get("http"))
+            if key != "dekra" or attempt or report.get("http") in (401, 403, 429):
+                raise
+            print("Retrying DEKRA snapshot", report, type(exc).__name__, flush=True)
+            page.wait_for_timeout(2500)
     if stats is not None:
         stats.update(expected=report.get("expected"), pages=len(report["pages"]),
                      coverage="count_matched" if report["complete"] else "unverified")
