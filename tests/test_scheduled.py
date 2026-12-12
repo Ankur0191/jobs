@@ -104,7 +104,7 @@ class Scheduled(unittest.TestCase):
         rows = [dict(title="Tester", job_url="https://jobs.tuv.com/en/job/test/c3083")]
         stats = {}
         def detail(row):
-            row["description_raw"] = "NA"
+            row["description_raw"] = "<p>NA</p>"
             raise ValueError("Insufficient job description")
         with patch.object(s.db, "_get_or_create_career_source", return_value={"id":"source"}):
             s.ingest(client, co, cfg, rows, detail, stats)
