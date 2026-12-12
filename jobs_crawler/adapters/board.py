@@ -154,6 +154,12 @@ def ukg_description(page):
           }
           return '';
         }""")
+        # UKG can publish a speculative employment application as an opportunity.
+        # Exclude only the explicit generic title with application boilerplate.
+        if ("By submitting & signing" in text and
+                "terms and conditions of employment" in text and
+                page.get_by_text("Employment Application", exact=True).count()):
+            raise ValueError("Generic employment application")
         if re.search(r"responsibilit|qualificat|experience|requirements|duties|training|skills|education|responsabilités|compétences|certification|technicians?|inspection|shift availability", text, re.I):
             return text
         page.wait_for_timeout(500)
