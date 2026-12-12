@@ -60,7 +60,7 @@ jobs:
           from playwright.sync_api import sync_playwright
           from concurrent.futures import ThreadPoolExecutor
           db=s.db._client()
-          companies=[co for co in s.tracked(db) if co["slug"] in ("dekra","tuv-rheinland","mistrasgroup")]
+          companies=[co for co in s.tracked(db) if co["slug"] in ("mistrasgroup",)]
           def check(co):
               cfg=s.daily.config_for(co)
               k=cfg["key"]
@@ -81,7 +81,8 @@ jobs:
                           s.daily.enrich(page,row,detail_config(k,cfg))
                           print("PROBE",k,"detail",repr(row.get("description_raw","")[:70]),len(row.get("description_raw","")),flush=True)
                       except ValueError as exc:
-                          print("PROBE",k,str(exc),repr(page.locator("body").inner_text()[-1000:]),flush=True)
+                          print("PROBE",k,str(exc),repr(page.locator("body").inner_text()[:2300]),flush=True)
+                          print("PROBE HEAD",page.get_by_text("Description",exact=True).first.evaluate("""start=>{let a=[];for(let e=start;e&&e!==document.body&&a.length<8;e=e.parentElement||e.getRootNode()?.host)a.push([e.tagName,e.className?.toString(),e.innerText?.slice(0,350),e.nextElementSibling?.innerText?.slice(0,350)]);return a}"""),flush=True)
           with ThreadPoolExecutor(3) as pool:
               list(pool.map(check,companies))
           PY
