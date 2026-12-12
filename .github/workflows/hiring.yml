@@ -48,3 +48,40 @@ jobs:
           else
             python -u -m jobs_crawler.scheduled
           fi
+      - name: Investigate only missing listings and DEKRA pagination
+        if: github.event_name == 'push'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python -u - <<'PY'
+          from jobs_crawler import scheduled as s
+          from jobs_crawler.adapters.routes import discover, detail_config
+          from playwright.sync_api import sync_playwright
+          from concurrent.futures import ThreadPoolExecutor
+          db=s.db._client()
+          companies=[co for co in s.tracked(db) if co["slug"] in ("dekra","tuv-rheinland","mistrasgroup")]
+          def check(co):
+              cfg=s.daily.config_for(co)
+              k=cfg["key"]
+              known=s.index(db,"hiring_jobs?competitor_id=eq."+co["id"]+"&source_type=eq.career_site")
+              with sync_playwright() as pw:
+                  browser=pw.chromium.launch(channel="chrome")
+                  page=browser.new_page()
+                  report={}
+                  try:
+                      rows=list(discover(page,k,report))
+                  except Exception as exc:
+                      print("PROBE",k,str(exc)[:180],report,flush=True)
+                      return
+                  print("PROBE",k,report,flush=True)
+                  if k=="dekra": return
+                  for row in [r for r in rows if not s.keys(r).intersection(known)][:5]:
+                      try:
+                          s.daily.enrich(page,row,detail_config(k,cfg))
+                          print("PROBE",k,"detail",repr(row.get("description_raw","")[:70]),len(row.get("description_raw","")),flush=True)
+                      except ValueError as exc:
+                          print("PROBE",k,str(exc),page.locator("body").inner_text().split("Description")[-1][:600],flush=True)
+          with ThreadPoolExecutor(3) as pool:
+              list(pool.map(check,companies))
+          PY
